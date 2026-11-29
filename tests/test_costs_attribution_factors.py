@@ -270,7 +270,7 @@ def test_3029_information_ratio_is_active_return_over_tracking_error():
     assert ir < 0 < res.alpha  # positive CAPM alpha, negative active return
     assert res.information_ratio == pytest.approx(ir, abs=1e-4)
     roll = rolling_attribution(list(y), list(x), window=60)
-    w = active[-60 - 1 : -1]
+    w = active[-60:]
     assert roll["ir"][-1] == pytest.approx(w.mean() * 252 / (w.std(ddof=1) * math.sqrt(252)), abs=1e-4)
 
 

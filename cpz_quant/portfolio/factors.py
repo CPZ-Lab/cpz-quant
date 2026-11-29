@@ -388,7 +388,7 @@ def rolling_factor_exposure(
         r = np.array(rets[-min_len:], dtype=np.float64)
         t = len(r)
         betas: Dict[str, List[float]] = {f: [] for f in factor_names}
-        for i in range(window, t):
+        for i in range(window, t + 1):
             y = r[i - window : i]
             X = F[i - window : i]
             try:
