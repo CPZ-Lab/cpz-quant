@@ -167,6 +167,13 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
 - README, docs and `rust/README.md` no longer say the Rust crate accelerates
   Ledoit-Wolf, EWMA, Marchenko-Pastur or HRP: the Python package never calls
   those kernels, and they still use the pre-1.3.0 formulas.
+- `portfolio.model_selection.grid_search` never selects a setting whose score
+  is not a finite number (None, NaN or inf). An unscored first setting used to
+  stay "best" for the whole search because NaN compares False against every
+  score. Unscored settings stay in `results`; when no setting has a finite
+  score, or the grid is empty, it raises `ValueError` instead of returning a
+  blank best or a score of 0.0. A score that is not a real number or None
+  (a string, an array, a bool) raises `TypeError`.
 
 ## [1.2.0] - 2026-09-17
 
