@@ -354,7 +354,7 @@ def rolling_attribution(
     betas: List[float] = []
     irs: List[float] = []
 
-    for i in range(window, min_len):
+    for i in range(window, min_len + 1):
         ywin = y[i - window : i]
         xwin = x[i - window : i]
 

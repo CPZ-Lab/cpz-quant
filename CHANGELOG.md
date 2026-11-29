@@ -42,6 +42,9 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
 
 ### Fixed
 
+- Rolling attribution and rolling factor exposure include the newest observation,
+  and return one result when history is exactly one complete window long.
+
 - Indicators: the scalar form returns the value at the latest bar. A missing
   bar no longer hands back a value from before the gap; SMA and other window
   indicators blank only the windows holding the gap (as pandas), recursive
