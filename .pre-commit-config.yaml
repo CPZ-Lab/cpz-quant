@@ -1,6 +1,7 @@
-# Local git hooks, run by prek (pre-commit compatible). Offline: every hook is
-# built into prek or calls a tool already installed (gitleaks and make on PATH,
-# ruff in the Python that `make check` uses).
+# Local git hooks, run by prek. `repo: builtin` is prek-only, so the pre-commit
+# tool cannot run this file. Offline: every hook is built into prek or calls a
+# tool already installed (gitleaks and make on PATH, ruff in the Python that
+# `make check` uses).
 # Install once per clone:
 #   prek install --allow-missing-config -t pre-commit -t pre-push
 # See ENGINEERING.md ("Check" and "Local hooks").
@@ -45,7 +46,8 @@ repos:
         files: ^(cpz_quant|tests)/
 
       # Full local gate: ruff, mypy and pytest with the coverage floor.
-      # About 20 seconds.
+      # About 15 to 20 seconds. Pre-push runs this hook and the builtin 2 MB
+      # file check, whose own stages include pre-push.
       - id: make-check
         name: make check
         entry: make check

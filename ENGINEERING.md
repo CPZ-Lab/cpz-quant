@@ -18,8 +18,7 @@ committed here is world-readable.
   installs `[dev,quantum-braket]` and runs `tests/test_portfolio_quantum.py` on 3.12.
 - Pushing a `v*.*.*` tag triggers `publish.yml`, which tests, builds and uploads to PyPI.
 - The docs site is the `gh-pages` branch. No workflow updates it.
-- GitHub Actions is currently billing-locked for the CPZ-Lab organisation, so CI does not
-  run on pull requests or on `main`. The local checks below are the only gate.
+- CI is not relied on: the local `make check` and the pre-push hook are the gate.
 
 ## Setup
 
@@ -43,10 +42,11 @@ network. Six tests skip without `[cvx-mip]`, `[quantum]`, `[quantum-braket]` or 
 make check
 ```
 
-The gate before every push (about 20 seconds): `ruff check cpz_quant tests`, `mypy cpz_quant`
-and `pytest` with the 55% branch-coverage floor, the same steps as the CI test job. It uses
-`.venv/bin/python` when present, else `python3`; override with `make check PYTHON=...`. It does
-not cover the `local-quantum` CI job: the Braket test skips without `[quantum-braket]`.
+The gate before every push (about 15 to 20 seconds): `ruff check cpz_quant tests`,
+`mypy cpz_quant` and `pytest` with the 55% branch-coverage floor, the same steps as the CI
+test job. It uses `.venv/bin/python` when present, else `python3`; override with
+`make check PYTHON=...`. It does not cover the `local-quantum` CI job: the Braket test skips
+without `[quantum-braket]`.
 
 | Task | Command |
 |---|---|
@@ -123,7 +123,8 @@ prek install --allow-missing-config -t pre-commit -t pre-push
 
 - pre-commit: merge-conflict markers, files over 2 MB, private keys, gitleaks on staged
   changes, and `make lint`'s ruff on staged Python files under `cpz_quant/` and `tests/`.
-- pre-push: `make check`.
+- pre-push: `make check`, and the builtin 2 MB file check (`check-added-large-files`), whose
+  own stages include pre-push.
 - Run them by hand: `prek run --all-files` and `prek run --all-files --stage pre-push`. The
   gitleaks hook reads only staged changes; `gitleaks git --redact --no-banner` scans history.
 - Commit messages follow Conventional Commits (`fix(indicators): ...`, `docs: ...`) with no AI
