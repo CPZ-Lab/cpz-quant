@@ -1,5 +1,6 @@
 # Local git hooks, run by prek (pre-commit compatible). Offline: every hook is
-# built into prek or calls a tool already on PATH (gitleaks, ruff, make).
+# built into prek or calls a tool already installed (gitleaks and make on PATH,
+# ruff in the Python that `make check` uses).
 # Install once per clone:
 #   prek install --allow-missing-config -t pre-commit -t pre-push
 # See ENGINEERING.md ("Check" and "Local hooks").
@@ -20,7 +21,8 @@ repos:
 
   - repo: local
     hooks:
-      # Public repository: scan every staged change for secrets.
+      # Public repository: scan every staged change for secrets. With nothing
+      # staged it scans nothing; `gitleaks git --redact --no-banner` scans history.
       - id: gitleaks
         name: gitleaks (staged changes)
         entry: gitleaks git --staged --redact --no-banner
@@ -28,11 +30,16 @@ repos:
         pass_filenames: false
         always_run: true
 
-      # Same rule set as `make lint`, on staged Python files only. examples/
-      # is outside the CI lint scope, so it is left out here too.
+      # Same ruff and rule set as `make lint`, on staged Python files only.
+      # It picks the interpreter the way the Makefile does ($PYTHON, else
+      # .venv/bin/python, else python3), so commit and push gates cannot run
+      # different ruff versions. examples/ is outside the CI lint scope.
       - id: ruff
         name: ruff check (staged Python files)
-        entry: ruff check --force-exclude
+        entry: >-
+          sh -c 'if [ -n "${PYTHON:-}" ]; then p="$PYTHON";
+          elif [ -e .venv/bin/python ]; then p=.venv/bin/python; else p=python3; fi;
+          exec "$p" -m ruff check --force-exclude "$@"' ruff
         language: system
         types: [python]
         files: ^(cpz_quant|tests)/

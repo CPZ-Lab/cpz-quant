@@ -34,7 +34,7 @@ Trust boundaries:
    fields and values callers rely on. A change needs a `CHANGELOG.md` entry.
 6. Test integrity: loosened tolerances, regenerated fixtures, new skips, deleted tests, or
    assertions that only check shapes or that nothing raised.
-7. Python 3.9 compatibility and optional imports kept inside the functions that need them.
+7. Python 3.9 compatibility; optional imports stay in the function or a guarded `try` import.
 8. Rust parity for the kernels Python calls (`cpz_quant/indicators/_rust_accel.py` and
    `compute_risk_analytics`).
 

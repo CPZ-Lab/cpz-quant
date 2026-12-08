@@ -9,14 +9,13 @@ cpz-quant is an Apache-2.0 Python library, published to PyPI as `cpz-quant` and 
 cross-validation, strategy certification (PBO, Deflated Sharpe Ratio) and technical
 indicators. Library code is pure functions on NumPy arrays, Polars or pandas DataFrames and
 dicts. `rust/` holds an optional PyO3 extension (`cpz_risk_rs`); without it the NumPy code
-runs, and the test suite covers only the NumPy path.
+runs, and the test suite covers only the NumPy path. The repository is public: everything
+committed here is world-readable.
 
-This repository is public: everything committed here is world-readable.
-
-- Default branch: `main`. Branch from a fresh `origin/main` (`git fetch origin main`); a
-  local `main` can be many commits behind.
-- Merging to `main` deploys and publishes nothing. It triggers `.github/workflows/ci.yml`
-  (ruff, mypy and pytest on Python 3.9 to 3.12).
+- Default branch: `main`. Branch from a fresh `origin/main`; a local `main` can be far behind.
+- Merging to `main` deploys and publishes nothing. It triggers `.github/workflows/ci.yml`:
+  a test job (ruff, mypy and pytest on Python 3.9 to 3.12) and a `local-quantum` job that
+  installs `[dev,quantum-braket]` and runs `tests/test_portfolio_quantum.py` on 3.12.
 - Pushing a `v*.*.*` tag triggers `publish.yml`, which tests, builds and uploads to PyPI.
 - The docs site is the `gh-pages` branch. No workflow updates it.
 - GitHub Actions is currently billing-locked for the CPZ-Lab organisation, so CI does not
@@ -29,13 +28,14 @@ From a fresh clone (Python 3.9 to 3.12 are supported; the checks below were run 
 ```bash
 git clone https://github.com/CPZ-Lab/cpz-quant.git && cd cpz-quant
 uv venv .venv --python 3.11
-uv pip install -e ".[dev]"
+uv pip install -e ".[dev]" pandas
 ```
 
-Without uv: `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`. The `dev` extra
-brings pytest, mypy, ruff, cvxpy, scikit-learn, plotly and TA-Lib 0.8.0 (a test-only
-reference). Tests need no environment variables, credentials or network. Six tests skip
-without `[cvx-mip]`, `[quantum]`, `[quantum-braket]` or pandas-ta; that is expected.
+Without uv: `python -m venv .venv && .venv/bin/pip install -e ".[dev]" pandas`. The `dev`
+extra brings pytest, mypy, ruff, cvxpy, scikit-learn, plotly and TA-Lib 0.8.0 (a test-only
+reference). pandas is installed only for the pandas-input tests (14 more skip without it);
+it is never a library dependency. Tests need no environment variables, credentials or
+network. Six tests skip without `[cvx-mip]`, `[quantum]`, `[quantum-braket]` or pandas-ta.
 
 ## Check
 
@@ -45,17 +45,17 @@ make check
 
 The gate before every push (about 20 seconds): `ruff check cpz_quant tests`, `mypy cpz_quant`
 and `pytest` with the 55% branch-coverage floor, the same steps as the CI test job. It uses
-`.venv/bin/python` when present, else `python3`; override with `make check PYTHON=...`.
+`.venv/bin/python` when present, else `python3`; override with `make check PYTHON=...`. It does
+not cover the `local-quantum` CI job: the Braket test skips without `[quantum-braket]`.
 
 | Task | Command |
 |---|---|
 | Lint | `make lint` |
 | Type-check | `make typecheck` (mypy, not strict, `python_version = 3.12`) |
 | All tests | `make test` |
-| One file or test | `.venv/bin/python -m pytest tests/test_frames.py::test_as_returns_passthrough --no-cov` |
-| Rust tests | `make rust-test` (`cd rust && cargo test`; needs a Rust toolchain, not part of `check`) |
+| One file or test | `.venv/bin/python -m pytest tests/test_frames.py::test_as_returns_passthrough --no-cov` (any partial run needs `--no-cov`: the coverage floor fails it) |
+| Rust tests | `make rust-test` (`cd rust && cargo test`; needs a Rust toolchain, not part of `check`, not yet run on this tree) |
 
-- Pass `--no-cov` for any partial run: the coverage floor fails a single-file run.
 - Formatting: black and isort are configured in `pyproject.toml`, but the tree is not
   formatted with them and CI does not run them. Do not run black, isort or `ruff format`
   over whole files; match the surrounding 100-column style. `examples/` is not linted.
@@ -68,8 +68,9 @@ and `pytest` with the 55% branch-coverage floor, the same steps as the CI test j
 - Fail loudly: no silent fallback, clamp or fabricated default. A missing optional
   dependency or solver raises with install instructions and is never replaced by an
   approximation. Invalid or degenerate input raises.
-- Numbers are the product. Downstream code sizes positions and grades strategies with
-  these outputs. Any change to a returned value, NaN or warm-up handling, unit or default
+- New behaviour needs tests, and a non-trivial algorithm cites the paper or book it
+  implements in its docstring. Downstream code sizes positions and grades strategies with
+  these numbers, so a change to a returned value, NaN or warm-up handling, unit or default
   needs a test that pins the new value and a `CHANGELOG.md` entry under `Unreleased`
   ("Changed (may break callers)" when callers will see different numbers).
 - Units stay explicit: `certify` takes `max_drawdown` in percent and raises on a value
@@ -80,8 +81,9 @@ and `pytest` with the 55% branch-coverage floor, the same steps as the CI test j
   Never loosen a tolerance or regenerate a fixture to make a test pass; fixtures come only
   from the scripts in `tests/reference/` with the versions they pin.
 - No spending: `BraketSolver` accepts only `device="local"` and reads no cloud credentials.
-- Optional dependencies stay optional: core needs only numpy, scipy, polars and pydantic;
-  the rest are imported inside the functions that use them. pandas is never a dependency.
+- Optional dependencies stay optional: core needs only numpy, scipy, polars and pydantic.
+  Import the rest inside the function that uses them or in a guarded module-level `try`
+  import, so `import cpz_quant` never needs them. pandas is never a dependency.
 - Public API: names exported by `cpz_quant` and its subpackages, their signatures,
   defaults and result fields follow Semantic Versioning (see `CHANGELOG.md`). The version
   is set in both `pyproject.toml` and `cpz_quant/__init__.py`; they must match.
@@ -95,8 +97,7 @@ and `pytest` with the 55% branch-coverage floor, the same steps as the CI test j
 | Command | Effect | Who |
 |---|---|---|
 | Pushing or creating a `v*.*.*` tag (`git push origin vX.Y.Z`) | publishes to PyPI via `publish.yml` | owner only |
-| `gh workflow run publish.yml` | publishes to TestPyPI or PyPI | owner only |
-| `twine upload`, or any other upload to PyPI or TestPyPI | publishes a release | owner only |
+| `gh workflow run publish.yml`, `twine upload` or any other upload to PyPI or TestPyPI | publishes a release | owner only |
 | `mkdocs gh-deploy`, or any push to `gh-pages` | replaces the public docs site | owner only |
 | Enabling a non-local Braket device or any cloud solver | costs money | owner only |
 | Changes to repo settings, branch protection or the PyPI publisher | changes who can publish | owner only |
@@ -108,23 +109,22 @@ and `pytest` with the 55% branch-coverage floor, the same steps as the CI test j
 | [README.md](README.md) | what the library offers and its design principles |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | ground rules and the pull request steps |
 | [CHANGELOG.md](CHANGELOG.md) | behaviour changes by release; add yours under `Unreleased` |
-| [REVIEW.md](REVIEW.md) | what reviewers check first |
 | `docs/` and `mkdocs.yml` | user documentation for the docs site |
 | [rust/README.md](rust/README.md) | the Rust extension and which kernels Python uses |
 | [SECURITY.md](SECURITY.md) | reporting a vulnerability |
 
 ## Local hooks
 
-Install once per clone (needs prek, gitleaks, ruff and make on PATH; hooks run offline):
+Install once per clone (needs prek, gitleaks, make, and ruff in `make check`'s Python; offline):
 
 ```bash
 prek install --allow-missing-config -t pre-commit -t pre-push
 ```
 
 - pre-commit: merge-conflict markers, files over 2 MB, private keys, gitleaks on staged
-  changes, and ruff on staged Python files under `cpz_quant/` and `tests/`.
+  changes, and `make lint`'s ruff on staged Python files under `cpz_quant/` and `tests/`.
 - pre-push: `make check`.
-- Run them by hand: `prek run --all-files` and `prek run --all-files --stage pre-push`.
-- Commit messages follow Conventional Commits (`fix(indicators): ...`, `docs: ...`) and
-  carry no AI attribution: no assistant names, AI author identities, `Co-authored-by`
-  trailers or "Generated with" lines.
+- Run them by hand: `prek run --all-files` and `prek run --all-files --stage pre-push`. The
+  gitleaks hook reads only staged changes; `gitleaks git --redact --no-banner` scans history.
+- Commit messages follow Conventional Commits (`fix(indicators): ...`, `docs: ...`) with no AI
+  attribution: no assistant names, AI authors, `Co-authored-by` trailers or "Generated with" lines.

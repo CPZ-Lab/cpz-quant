@@ -20,6 +20,6 @@ test:
 	$(PYTHON) -m pytest
 
 # Tests inside the optional Rust extension. Needs a Rust toolchain. Not part of
-# `check`, not run by CI.
+# `check`, not run by CI, and not yet run on this tree.
 rust-test:
 	cd rust && cargo test
