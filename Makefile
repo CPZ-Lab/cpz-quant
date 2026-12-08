@@ -1,5 +1,5 @@
-# Local gates for cpz-quant. CI in .github/workflows does not run at present,
-# so `make check` is the gate before every push (see ENGINEERING.md).
+# Local gates for cpz-quant. CI is not relied on: `make check` is the gate
+# before every push (see ENGINEERING.md).
 # Uses .venv/bin/python when it exists, else python3 on PATH.
 # Override with: make check PYTHON=/path/to/python
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)

@@ -76,5 +76,5 @@ Trust boundaries:
 ## Evidence
 
 Do not claim a build, lint, type or test failure unless you ran the command and quote its
-output. The gate is `make check`; CI does not run at present, and a configured workflow is
-not evidence that it ran. Say which Python version you used.
+output. The gate is `make check`; CI is not relied on, and a configured workflow is not
+evidence that it ran. Say which Python version you used.
