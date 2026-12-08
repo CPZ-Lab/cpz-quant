@@ -1,0 +1,48 @@
+# Local git hooks, run by prek (pre-commit compatible). Offline: every hook is
+# built into prek or calls a tool already on PATH (gitleaks, ruff, make).
+# Install once per clone:
+#   prek install --allow-missing-config -t pre-commit -t pre-push
+# See ENGINEERING.md ("Check" and "Local hooks").
+default_stages: [pre-commit]
+
+repos:
+  - repo: builtin
+    hooks:
+      # Check for markers on every commit, not only during a merge. No
+      # tracked file has a line that looks like one.
+      - id: check-merge-conflict
+        args: ["--assume-in-merge"]
+      # Only files being added are checked. The largest tracked file is a
+      # test fixture under 100 KB.
+      - id: check-added-large-files
+        args: ["--maxkb=2048"]
+      - id: detect-private-key
+
+  - repo: local
+    hooks:
+      # Public repository: scan every staged change for secrets.
+      - id: gitleaks
+        name: gitleaks (staged changes)
+        entry: gitleaks git --staged --redact --no-banner
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      # Same rule set as `make lint`, on staged Python files only. examples/
+      # is outside the CI lint scope, so it is left out here too.
+      - id: ruff
+        name: ruff check (staged Python files)
+        entry: ruff check --force-exclude
+        language: system
+        types: [python]
+        files: ^(cpz_quant|tests)/
+
+      # Full local gate: ruff, mypy and pytest with the coverage floor.
+      # About 20 seconds.
+      - id: make-check
+        name: make check
+        entry: make check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

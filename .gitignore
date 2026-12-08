@@ -18,3 +18,4 @@ rust/target/
 rust/Cargo.lock
 publish_when_clear.sh
 arm_pypirc.sh
+.kata.local.toml
