@@ -1,0 +1,57 @@
+# Local git hooks, run by prek. `repo: builtin` is prek-only, so the pre-commit
+# tool cannot run this file. Offline: every hook is built into prek or calls a
+# tool already installed (gitleaks and make on PATH, ruff in the Python that
+# `make check` uses).
+# Install once per clone:
+#   prek install --allow-missing-config -t pre-commit -t pre-push
+# See ENGINEERING.md ("Check" and "Local hooks").
+default_stages: [pre-commit]
+
+repos:
+  - repo: builtin
+    hooks:
+      # Check for markers on every commit, not only during a merge. No
+      # tracked file has a line that looks like one.
+      - id: check-merge-conflict
+        args: ["--assume-in-merge"]
+      # Only files being added are checked. The largest tracked file is a
+      # test fixture under 100 KB.
+      - id: check-added-large-files
+        args: ["--maxkb=2048"]
+      - id: detect-private-key
+
+  - repo: local
+    hooks:
+      # Public repository: scan every staged change for secrets. With nothing
+      # staged it scans nothing; `gitleaks git --redact --no-banner` scans history.
+      - id: gitleaks
+        name: gitleaks (staged changes)
+        entry: gitleaks git --staged --redact --no-banner
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      # Same ruff and rule set as `make lint`, on staged Python files only.
+      # It picks the interpreter the way the Makefile does ($PYTHON, else
+      # .venv/bin/python, else python3), so commit and push gates cannot run
+      # different ruff versions. examples/ is outside the CI lint scope.
+      - id: ruff
+        name: ruff check (staged Python files)
+        entry: >-
+          sh -c 'if [ -n "${PYTHON:-}" ]; then p="$PYTHON";
+          elif [ -e .venv/bin/python ]; then p=.venv/bin/python; else p=python3; fi;
+          exec "$p" -m ruff check --force-exclude "$@"' ruff
+        language: system
+        types: [python]
+        files: ^(cpz_quant|tests)/
+
+      # Full local gate: ruff, mypy and pytest with the coverage floor.
+      # About 15 to 20 seconds. Pre-push runs this hook and the builtin 2 MB
+      # file check, whose own stages include pre-push.
+      - id: make-check
+        name: make check
+        entry: make check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
