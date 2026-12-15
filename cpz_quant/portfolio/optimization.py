@@ -919,73 +919,85 @@ def schur_complementary_allocation(
     gamma: float = 0.5,
     linkage_method: str = "single",
 ) -> OptResult:
-    """Schur complementary allocation (Cotton 2022).
+    """Long-only Schur allocation following Cotton (2024), arXiv:2411.05807.
 
-    Interpolates between HRP (``gamma=0``) and full min-variance (``gamma=1``):
-    at each dendrogram bisection the cluster covariances are augmented with the
-    Schur complement of the cross-cluster block, so cross-cluster covariance is
-    respected during top-down risk splitting.
+    Propagate both the conditional covariance and the adjusted budget vector
+    at each split (equations 5.2 and 5.3). This variant estimates group risk
+    using inverse-variance weights at zero and the full precision matrix at
+    one, interpolating the off-diagonal entries for the group risk estimate.
+    A signed intermediate portfolio is projected onto the long-only simplex
+    in covariance distance. Singular conditional solves raise.
 
     Args:
         returns: ``{asset_id: [daily_returns]}``.
-        gamma: 0 -> HRP, 1 -> fully Schur-augmented (toward min-variance).
+        gamma: Between 0 (HRP) and 1 (long-only minimum variance), inclusive.
+        linkage_method: Hierarchical clustering linkage used below gamma 1.
     """
     from scipy.cluster.hierarchy import linkage as sp_linkage
     from scipy.spatial.distance import squareform
 
+    g = float(gamma)
+    if not 0 <= g <= 1:
+        raise ValueError("gamma must be finite and between 0 and 1")
+    constraints = Constraints(long_only=True)
+    label = "schur_complementary_allocation"
+    if g == 0 or g == 1 or len(returns) == 1:
+        r = (min_variance(returns, constraints=constraints) if g == 1
+             else hierarchical_risk_parity(returns, linkage_method=linkage_method))
+        r.method = label
+        r.info["gamma"] = g
+        return r
+
     ids, mu, cov = _build_matrices(returns)
     n = len(ids)
-    if n == 1:
-        r = _metrics(np.array([1.0]), mu, cov, 0.0, ids)
-        r.method = "schur_complementary_allocation"
-        return r
-    g = float(np.clip(gamma, 0.0, 1.0))
-
-    std = np.sqrt(np.maximum(np.diag(cov), 0.0))
-    corr = np.clip(np.nan_to_num(cov / np.outer(std + EPSILON, std + EPSILON)), -1, 1)
-    dist = np.sqrt(np.maximum(0.5 * (1.0 - corr), 0.0))
+    if np.linalg.matrix_rank(cov) < n:
+        raise ValueError("Schur allocation requires nonsingular covariance for 0 < gamma < 1")
+    std = np.sqrt(np.diag(cov))
+    corr = np.clip(cov / np.outer(std, std), -1, 1)
+    dist = np.sqrt(0.5 * (1.0 - corr))
     np.fill_diagonal(dist, 0.0)
-    dist = (dist + dist.T) / 2.0
-    Z = sp_linkage(squareform(np.nan_to_num(dist, nan=1.0), checks=False), method=linkage_method)
+    Z = sp_linkage(squareform(dist, checks=False), method=linkage_method)
     order = _quasi_diag_order(Z, n)
 
-    def _schur_var(items_a, items_b):
-        """Inverse-variance risk of cluster a after Schur-augmenting with b."""
-        Caa = cov[np.ix_(items_a, items_a)]
-        if g > 0 and len(items_b) > 0:
-            Cab = cov[np.ix_(items_a, items_b)]
-            Cbb = cov[np.ix_(items_b, items_b)]
-            Cbb_inv = np.linalg.pinv(Cbb + np.eye(len(items_b)) * EPSILON)
-            Caa = Caa - g * (Cab @ Cbb_inv @ Cab.T)
-        Caa = Caa + np.eye(len(items_a)) * EPSILON
-        inv = 1.0 / np.maximum(np.diag(Caa), EPSILON)
-        wv = inv / inv.sum()
-        return float(abs(wv @ Caa @ wv))
+    def allocate(S, budget):
+        if len(budget) == 1:
+            return np.ones(1)
+        mid = len(budget) // 2
 
-    w = np.ones(n)
-    clusters = [order]
-    while clusters:
-        nxt = []
-        for cl in clusters:
-            if len(cl) <= 1:
-                continue
-            half = len(cl) // 2
-            left, right = cl[:half], cl[half:]
-            # Inverse-variance split, as in this module's HRP, so gamma=0 == HRP.
-            alpha = _inverse_variance_split(_schur_var(left, right), _schur_var(right, left))
-            for i in left:
-                w[i] *= alpha
-            for i in right:
-                w[i] *= (1.0 - alpha)
-            if len(left) > 1:
-                nxt.append(left)
-            if len(right) > 1:
-                nxt.append(right)
-        clusters = nxt
+        def group(a, d):
+            A, B, D = S[a, a], S[a, d], S[d, d]
+            adjustment = g * np.linalg.solve(D, B.T).T
+            block = A - adjustment @ B.T
+            rhs = budget[a] - adjustment @ budget[d]
+            # For a singleton the mass is rhs / variance. For a larger block
+            # the proxy runs from inverse diagonal to full precision. At g=1
+            # this gives the exact block mass 1.T @ inv(block) @ rhs.
+            proxy = g * block + (1 - g) * np.diag(np.diag(block))
+            w = np.linalg.solve(proxy, np.ones(len(rhs)))
+            w /= w.sum()
+            mass = (w @ rhs) / (w @ block @ w)
+            return mass * allocate(block, rhs)
 
-    w = w / max(w.sum(), EPSILON)
-    r = _metrics(w, mu, cov, 0.0, ids)
-    r.method = "schur_complementary_allocation"
+        left, right = slice(None, mid), slice(mid, None)
+        split = np.concatenate((group(left, right), group(right, left)))
+        total = split.sum()
+        if not np.isfinite(total) or abs(total) <= np.finfo(float).eps * np.abs(split).sum():
+            raise ValueError("Schur group has no normalizable budget")
+        return split / total
+
+    target = np.empty(n)
+    target[order] = allocate(cov[np.ix_(order, order)], np.ones(n))
+    if np.any(target < 0):
+        bounds = _bounds(n, constraints)
+        result, w = _solve_weights(
+            lambda x: float((x - target) @ cov @ (x - target)),
+            bounds, constraints, np.ones(n) / n,
+            jac=lambda x: 2 * cov @ (x - target),
+        )
+        r = _core_result(result, w, bounds, constraints, label, mu, cov, 0.0, ids)
+    else:
+        r = _metrics(target, mu, cov, 0.0, ids)
+        r.method = label
     r.info["gamma"] = g
     return r
 

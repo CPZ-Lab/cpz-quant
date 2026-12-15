@@ -14,6 +14,10 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
 - `almgren_chriss` and its cost model callers use a linear permanent
   impact by default. Temporary impact retains its 0.6 exponent. To reproduce
   the previous estimate call `almgren_chriss` directly with `alpha=0.6`.
+- `schur_complementary_allocation` propagates conditional group budgets.
+  Gamma zero gives HRP and gamma one gives long-only minimum variance.
+  Intermediate portfolios can change. Invalid gamma or a singular covariance
+  at intermediate gamma raises.
 
 ## [1.4.0] - 2026-12-19
 
