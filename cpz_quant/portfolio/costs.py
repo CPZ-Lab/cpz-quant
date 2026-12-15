@@ -166,11 +166,16 @@ def almgren_chriss(
     *,
     gamma: float = 0.314,
     eta: float = 0.142,
-    alpha: float = 0.6,
+    alpha: float = 1.0,
     beta: float = 0.6,
     participation_rate: float = 0.1,
 ) -> CostEstimate:
     """Almgren-Chriss (2001) market impact model.
+
+    The default powers follow Almgren, Thum, Hauptmann and Li (2005),
+    Direct Estimation of Equity Market Impact. Permanent impact is linear
+    in volume fraction. Temporary impact uses the three-fifths power of
+    participation. This simplified model omits the turnover adjustment.
 
     permanent_impact = gamma * sigma * (Q/V)^alpha
     temporary_impact = eta * sigma * (Q/(V*T))^beta

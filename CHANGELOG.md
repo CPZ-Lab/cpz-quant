@@ -11,6 +11,9 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
   regressions raise instead of returning misleading values.
 - `select_k_extremes` selects no assets at zero in either direction. Negative
   and nonintegral counts raise.
+- `almgren_chriss` and its cost model callers use a linear permanent
+  impact by default. Temporary impact retains its 0.6 exponent. To reproduce
+  the previous estimate call `almgren_chriss` directly with `alpha=0.6`.
 
 ## [1.4.0] - 2026-12-19
 
