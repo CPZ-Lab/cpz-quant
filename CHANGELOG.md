@@ -2,6 +2,16 @@
 
 All notable changes to cpz-quant are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed (may break callers)
+
+- `rolling_factor_exposure` aligns each series by its last observation. Betas
+  change for short histories. Missing inputs, invalid windows and unidentified
+  regressions raise instead of returning misleading values.
+- `select_k_extremes` selects no assets at zero in either direction. Negative
+  and nonintegral counts raise.
+
 ## [1.4.0] - 2026-12-19
 
 ### Added

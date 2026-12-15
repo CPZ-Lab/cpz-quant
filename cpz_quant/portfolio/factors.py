@@ -368,36 +368,47 @@ def rolling_factor_exposure(
 ) -> Dict[str, Dict[str, List[float]]]:
     """Rolling factor betas over time for each asset. Detects style drift.
 
+    Series must end on the same date with the same sampling cadence and no
+    gaps. Each asset uses its own overlap with all factors. A history shorter
+    than the window yields no observations. Unidentifiable betas raise.
+
     Args:
         returns: ``{asset_id: [daily_returns]}`` mapping.
         factor_returns: ``{factor_name: [daily_factor_returns]}`` mapping.
-        window: Rolling OLS window.
+        window: Positive rolling OLS window.
 
     Returns:
         ``{asset_id: {factor_name: [rolling_beta]}}``.
     """
-    factor_names = list(factor_returns.keys())
-    min_len = min(len(v) for v in factor_returns.values())
+    if isinstance(window, bool) or not isinstance(window, (int, np.integer)) or window < 1:
+        raise ValueError("window must be a positive integer")
+    window = int(window)
+    if not factor_returns:
+        raise ValueError("at least one factor is required")
 
-    F = np.column_stack([
-        np.array(factor_returns[f][-min_len:], dtype=np.float64) for f in factor_names
-    ])
+    def series(values, label):
+        data = np.asarray(values, dtype=np.float64)
+        if data.ndim != 1 or not data.size or not np.isfinite(data).all():
+            raise ValueError(f"{label} must be a nonempty series of finite returns")
+        return data
+
+    factors = [series(v, f"factor {k!r}") for k, v in factor_returns.items()]
+    min_len = min(map(len, factors))
+    F = np.column_stack([f[-min_len:] for f in factors])
 
     result: Dict[str, Dict[str, List[float]]] = {}
     for asset_id, rets in returns.items():
-        r = np.array(rets[-min_len:], dtype=np.float64)
-        t = len(r)
-        betas: Dict[str, List[float]] = {f: [] for f in factor_names}
-        for i in range(window, t + 1):
+        r = series(rets, f"asset {asset_id!r}")[-min_len:]
+        aligned = F[-len(r):]
+        betas: Dict[str, List[float]] = {f: [] for f in factor_returns}
+        for i in range(window, len(r) + 1):
             y = r[i - window : i]
-            X = F[i - window : i]
-            try:
-                b, _, _, _ = np.linalg.lstsq(X, y, rcond=None)
-                for j, f in enumerate(factor_names):
-                    betas[f].append(round(float(b[j]), 6))
-            except np.linalg.LinAlgError:
-                for f in factor_names:
-                    betas[f].append(0.0)
+            X = aligned[i - window : i]
+            b, _, rank, _ = np.linalg.lstsq(X, y, rcond=None)
+            if rank < len(factors) or not np.isfinite(b).all():
+                raise ValueError(f"unidentifiable factor exposure for {asset_id!r} at window end {i}")
+            for j, f in enumerate(factor_returns):
+                betas[f].append(round(float(b[j]), 6))
         result[asset_id] = betas
 
     return result
