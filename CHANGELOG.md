@@ -2,6 +2,15 @@
 
 All notable changes to cpz-quant are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `cpz_quant.alpha_radar`: pure-function point-in-time data evaluation and orthogonal incremental alpha screening subpackage.
+  - `BiTemporalPanel`, `BiTemporalRecord`, `audit_revisions`, and `compare_vintages`: enforce `(observed_at, available_at)` point-in-time slicing, detect silent historical restatements and backfill dumps, and compute a deterministic `pit_integrity_score`.
+  - `EntityResolver`, `EntityRecord`, and `ThemeExposure`: point-in-time resolution of raw primary-record identifiers (FIGI, LEI, CIK, ticker, legal name, aliases, token Jaccard) and macro/physical themes with explicit coverage and ambiguity audits.
+  - `screen_incremental_ic` and `ScreeningLedger`: cross-sectional multivariate residualization (`IC|held`), Newey-West HAC t-statistics, cross-run Benjamini-Hochberg FDR control, lag sensitivity curves, horizon decay, point-in-time `universe_mask` support, transaction-cost-adjusted net IR, and positive-control power checks.
+
 ## [1.3.0] - 2026-11-29
 
 ### Changed (may break callers)

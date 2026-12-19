@@ -19,9 +19,16 @@ broker routing, and platform data access; cpz-quant itself is fully
 standalone and Apache-2.0 licensed.
 """
 
-from cpz_quant import certification, indicators, portfolio
+from cpz_quant import alpha_radar, certification, indicators, portfolio
 from cpz_quant.frames import as_returns
 
 __version__ = "1.3.0"
 
-__all__ = ["portfolio", "certification", "indicators", "as_returns", "__version__"]
+__all__ = [
+    "alpha_radar",
+    "portfolio",
+    "certification",
+    "indicators",
+    "as_returns",
+    "__version__",
+]
