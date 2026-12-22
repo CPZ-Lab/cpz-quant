@@ -1,9 +1,13 @@
 """Institutional risk analytics for the CPZAI Certification Standard.
 
-Bit-parity with the edge engine (`supabase/functions/_shared/risk-analytics.ts`)
+At 252 sessions a year, bit-parity with the edge engine
+(`supabase/functions/_shared/risk-analytics.ts`)
 and the Rust fast path (`rust/src/analytics.rs`): downside-aware ratios, tail
 risk, drawdown geometry, statistical significance (Lopez de Prado MinTRL), and
 benchmark-conditional behavior — computed deterministically from an equity curve.
+
+Other calendars (365 days, or the caller's ``days_per_year``) are converted in
+Python after either kernel has run, so that step has no edge or Rust twin.
 
 Uses the compiled Rust extension `cpz_risk_rs.certification_analytics` when
 available and falls back to a pure-NumPy implementation otherwise; both round

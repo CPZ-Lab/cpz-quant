@@ -35,7 +35,8 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
   high `risk_aversion` no longer drops assets. If a solver still returns
   another number of assets, for example with a small explicit
   `budget_penalty`, it raises instead of returning fewer or substituting the
-  highest-return assets.
+  highest-return assets. `target_k` must be a positive integer (`5.0` and `0`
+  raise), and an invalid `risk_aversion` or `budget_penalty` raises too.
 - `mean_risk_optimize(objective="max_ratio")` raises when no allowed portfolio
   has a mean return above `rf`, instead of putting everything in the riskiest
   asset and reporting success. `rf` is per period of the returns, not yearly:

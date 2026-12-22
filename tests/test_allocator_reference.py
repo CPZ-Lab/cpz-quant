@@ -367,3 +367,18 @@ def test_risk_parity_exact_inverse_has_no_risk_to_share():
     fund = _hedged_pair(-0.995)["FUND"]
     with pytest.raises(RuntimeError, match="exact inverse"):
         risk_parity({"FUND": fund, "INVERSE": [-2 * v for v in fund]})
+
+
+def test_risk_parity_loose_tolerance_still_returns_weights():
+    """A loose tolerance is a valid request, not a riskless mix."""
+    rng = np.random.default_rng(4)
+    vols = np.array([0.005, 0.02, 0.06, 0.09])
+    data = (rng.standard_normal((400, 4)) + rng.standard_normal((400, 1))) * vols
+    rets = {a: data[:, i].tolist() for i, a in enumerate("ABCD")}
+    cov = np.cov(data, rowvar=False)
+    budget = {"A": 0.05, "B": 0.15, "C": 0.1, "D": 0.7}
+    for tolerance in (0.5, 0.2, 0.1, 0.03, 1e-2):
+        result = risk_parity(rets, budget=budget, tolerance=tolerance)
+        w = np.array([result.weights[a] for a in rets])
+        share = w * (cov @ w) / (w @ cov @ w)
+        np.testing.assert_allclose(share, [budget[a] for a in rets], atol=1e-5)

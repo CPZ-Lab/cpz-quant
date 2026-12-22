@@ -434,6 +434,9 @@ def risk_parity(
         return float(0.5 * v @ corr @ v - target @ np.log(v))
 
     y = np.sqrt(target)
+    # The last step squares the error, so stopping at 1e-4 or tighter always
+    # meets the contribution check below, however loose the caller's tolerance.
+    tolerance = min(tolerance, 1e-4)
     converged = False
     iterations = 0
     while iterations < max_iter and not converged:
