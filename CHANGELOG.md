@@ -22,6 +22,10 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
   including weekends. Undated and weekday-only curves keep 252 sessions.
   Set `days_per_year` for other calendars. Misaligned, duplicate or reversed
   dates raise. Weekend dates with gaps require an explicit basis.
+- `risk_parity` uses Newton's method, so a fund held with its inverse fund
+  solves within the default limit. Weights are unchanged. `max_iter` and
+  `info["iterations"]` count Newton iterations, not coordinate-descent sweeps.
+  A pair whose mix has no risk at all still raises, and says why.
 
 ## [1.4.0] - 2026-12-19
 

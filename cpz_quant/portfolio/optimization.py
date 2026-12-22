@@ -382,24 +382,25 @@ def risk_parity(
 ) -> OptResult:
     """Long-only risk parity: equal (or budgeted) risk contribution.
 
-    Solves ``x_i (Sigma x)_i = b_i`` for ``x > 0`` by cyclical coordinate
-    descent on the convex program ``min 0.5 x'Sigma x - sum b_i ln x_i``
-    (Spinu 2013; Griveau-Billion, Richard & Roncalli 2013), then normalises to
-    ``w = x / sum(x)``. The solution exists and is unique for any covariance
-    with positive variances, including negatively correlated pairs such as
-    stocks and Treasuries; for two assets it is the inverse-volatility split
-    ``w_1 = sigma_2 / (sigma_1 + sigma_2)``.
+    Solves ``x_i (Sigma x)_i = b_i`` for ``x > 0`` by Newton's method with a
+    backtracking line search on the convex program
+    ``min 0.5 x'Sigma x - sum b_i ln x_i`` (Spinu 2013), then normalises to
+    ``w = x / sum(x)``. The solution exists and is unique unless some
+    long-only mix has zero risk (a fund and its exact inverse), where risk
+    contributions are undefined. For two assets it is the inverse-volatility
+    split ``w_1 = sigma_2 / (sigma_1 + sigma_2)`` at any correlation; the
+    iteration count barely depends on how negative the correlation is.
 
     Args:
         returns: ``{asset_id: [daily_returns]}``.
         budget: ``{asset_id: risk_budget}`` with a positive entry for every
             asset (normalised to sum to one); ``None`` for equal budgets.
-        max_iter: Maximum coordinate-descent sweeps.
+        max_iter: Maximum Newton iterations.
         tolerance: Convergence tolerance on the relative change in ``x``.
 
     Raises:
         ValueError: for an invalid budget or a zero-variance asset.
-        RuntimeError: when the sweeps do not converge within *max_iter*.
+        RuntimeError: when the solver does not converge within *max_iter*.
     """
     ids, mu, cov = _build_matrices(returns)
     n = len(ids)
@@ -424,29 +425,58 @@ def risk_parity(
         zero = [aid for aid, v in zip(ids, var) if v <= 0]
         raise ValueError(f"risk_parity: {zero} have zero return variance")
 
-    x = target / np.sqrt(var)
-    converged = False
-    for sweep in range(max_iter):
-        previous = x.copy()
-        for i in range(n):
-            # (Sigma x)_i without the diagonal term, using the latest coordinates.
-            c_i = float(cov[i] @ x) - cov[i, i] * x[i]
-            x[i] = (-c_i + np.sqrt(c_i * c_i + 4.0 * cov[i, i] * target[i])) / (2.0 * cov[i, i])
-        if np.max(np.abs(x - previous)) <= tolerance * np.max(np.abs(x)):
-            converged = True
-            break
-    if not converged:
-        raise RuntimeError(f"risk_parity: did not converge in {max_iter} sweeps")
+    # Work on unit-variance assets: y_i = x_i * sigma_i and Sigma becomes corr.
+    sigma = np.sqrt(var)
+    corr = cov / np.outer(sigma, sigma)
 
+    def objective(v: np.ndarray) -> float:
+        return float(0.5 * v @ corr @ v - target @ np.log(v))
+
+    y = np.sqrt(target)
+    converged = False
+    iterations = 0
+    while iterations < max_iter and not converged:
+        iterations += 1
+        # Newton step in relative terms, y -> y * (1 + d). The scaled Hessian
+        # is at least diag(target), so it stays well conditioned.
+        grad = y * (corr @ y) - target
+        hessian = corr * np.outer(y, y) + np.diag(target)
+        try:
+            d = np.linalg.solve(hessian, -grad)
+        except np.linalg.LinAlgError:
+            break  # y has run off along a riskless mix, see the error below
+        if np.max(np.abs(d)) <= tolerance:
+            converged = True
+        step = min(1.0, 0.95 / max(float(np.max(-d)), 1e-300))  # keeps y positive
+        slope = float(grad @ d)
+        start = objective(y)
+        if np.max(np.abs(d)) > 1e-4:  # closer in, the full step converges quadratically
+            while step > 1e-12 and objective(y * (1.0 + step * d)) > start + 1e-4 * step * slope:
+                step *= 0.5
+        y = y * (1.0 + step * d)
+    if not converged:
+        raise RuntimeError(
+            f"risk_parity: did not converge after {iterations} iterations (max_iter={max_iter}). "
+            "If some long-only mix of these assets has almost no risk (a fund and its exact "
+            "inverse), risk contributions are undefined for it"
+        )
+
+    x = y / sigma
     w = x / x.sum()
     contributions = w * (cov @ w)
+    if not np.allclose(contributions, target * contributions.sum(), rtol=0.0,
+                       atol=1e-6 * max(float(contributions.sum()), 0.0)):
+        raise RuntimeError(
+            "risk_parity: these assets have a long-only mix with almost no risk (a fund and its "
+            "exact inverse), so risk contributions are undefined"
+        )
     r = _metrics(w, mu, cov, 0.0, ids)
     r.weights = {aid: float(weight) for aid, weight in zip(ids, w)}
     r.method = "risk_parity"
     r.info["risk_contributions"] = {
         aid: float(rc) for aid, rc in zip(ids, contributions / contributions.sum())
     }
-    r.info["iterations"] = sweep + 1
+    r.info["iterations"] = iterations
     return r
 
 

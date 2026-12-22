@@ -9,7 +9,7 @@ All allocators live in `cpz_quant.portfolio`, take `{asset_id: [returns]}`, and 
 | `mean_variance` | Minimum variance, optionally at an exact target return |
 | `min_variance` | Global minimum variance |
 | `max_sharpe` | Maximum Sharpe ratio |
-| `risk_parity` | Long-only equal risk contribution (risk budgeting), solved by coordinate descent |
+| `risk_parity` | Long-only equal risk contribution (risk budgeting), solved by Newton's method |
 | `equal_weight` | 1/N benchmark |
 | `hierarchical_risk_parity` | HRP (Lopez de Prado 2016): clustering + inverse-variance recursive bisection, no matrix inversion |
 | `hierarchical_equal_risk_contribution` | HERC (Raffinot 2018): splits follow the dendrogram down to K clusters |
