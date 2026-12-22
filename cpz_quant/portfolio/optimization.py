@@ -7,6 +7,7 @@ Requires numpy (core dep) and scipy (core dep).
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -510,16 +511,31 @@ def black_litterman(
     Combines market equilibrium with active views to produce
     posterior expected returns, then optimises.
 
+    Every return here is in excess of cash: the equilibrium prior
+    ``risk_aversion * cov @ w_market`` is an excess return, so the views must
+    be excess returns as well, and the posterior, ``expected_return`` and
+    ``sharpe_ratio`` are too. The Sharpe is ``expected_return / volatility``.
+
     Args:
         market_caps: ``{asset_id: market_cap}``.
         cov: ``(n, n)`` covariance matrix (annualised).
-        views: ``{asset_id: expected_return_view}``.
+        views: ``{asset_id: view}``, annual expected return in excess of the
+            risk-free rate (subtract the rate from a total-return view).
         view_confidence: ``{asset_id: confidence_0_to_1}``.
         risk_aversion: Market risk aversion parameter (delta).
         tau: Uncertainty scaling of the prior (typically 0.01-0.05).
         asset_ids: Asset ordering matching *cov*.
-        risk_free_rate: Annual risk-free rate.
+        risk_free_rate: Has no effect, because the returns are already in
+            excess of cash. A nonzero rate warns.
     """
+    if not np.isfinite(risk_free_rate):
+        raise ValueError("risk_free_rate must be finite")
+    if risk_free_rate != 0:
+        warnings.warn(
+            "black_litterman: risk_free_rate has no effect; the model's returns, views and "
+            "Sharpe ratio are already in excess of the risk-free rate",
+            UserWarning, stacklevel=2,
+        )
     if asset_ids is None:
         asset_ids = list(market_caps.keys())
     n = len(asset_ids)
@@ -541,7 +557,7 @@ def black_litterman(
             tilts={},
             expected_return=round(ret * 100, 4),
             volatility=round(vol * 100, 4),
-            sharpe_ratio=round((ret - risk_free_rate) / max(vol, EPSILON), 4),
+            sharpe_ratio=round(ret / max(vol, EPSILON), 4),
         )
 
     P = np.zeros((k, n))
@@ -578,7 +594,7 @@ def black_litterman(
         tilts={asset_ids[j]: round(float(w_opt[j] - w_mkt[j]), 6) for j in range(n)},
         expected_return=round(ret * 100, 4),
         volatility=round(vol * 100, 4),
-        sharpe_ratio=round((ret - risk_free_rate) / max(vol, EPSILON), 4),
+        sharpe_ratio=round(ret / max(vol, EPSILON), 4),
     )
 
 

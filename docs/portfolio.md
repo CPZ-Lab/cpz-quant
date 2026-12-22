@@ -79,7 +79,7 @@ the rest on their common complete window.
 
 ## Views and priors
 
-- `black_litterman(returns, views, ...)` blends an equilibrium prior with investor views.
+- `black_litterman(market_caps, cov, views, view_confidence, ...)` blends an equilibrium prior with investor views. All its returns, the views included, are in excess of the risk-free rate.
 - `entropy_pooling(prior_probs, view_rows, ...)` implements fully flexible views over scenario probabilities; `posterior_moments` extracts the tilted mean and covariance.
 
 ## Scenario generation

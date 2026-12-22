@@ -26,6 +26,10 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
   solves within the default limit. Weights are unchanged. `max_iter` and
   `info["iterations"]` count Newton iterations, not coordinate-descent sweeps.
   A pair whose mix has no risk at all still raises, and says why.
+- `black_litterman` reports a Sharpe ratio of excess return over volatility,
+  whatever `risk_free_rate` is. The model's returns are already in excess of
+  cash, and the rate was subtracted a second time. A nonzero rate now warns
+  that it has no effect. Views must be excess returns.
 
 ## [1.4.0] - 2026-12-19
 
