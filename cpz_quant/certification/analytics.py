@@ -340,6 +340,8 @@ def _annual_days(
         days = [date.fromisoformat(d) for d in dates]
     except (ValueError, TypeError) as exc:
         raise ValueError("dates must be YYYY-MM-DD strings") from exc
+    if any(d.isoformat() != text for d, text in zip(days, dates)):
+        raise ValueError("dates must be YYYY-MM-DD strings")
     gaps = [(b - a).days for a, b in zip(days, days[1:])]
     if any(n <= 0 for n in gaps):
         raise ValueError("dates must be unique and increasing")

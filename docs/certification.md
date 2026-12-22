@@ -22,7 +22,9 @@ A PBO above ~0.5 means the selection process is more likely than not overfit.
 
 ## Risk analytics
 
-`compute_risk_analytics(equity, benchmark=None, dates=None)` produces the institutional due-diligence block from a daily equity curve: Sortino, Calmar, Ulcer index, tail ratio, CVaR, minimum track record length (MinTRL), up/down capture, and crisis behavior. Rust-accelerated when the optional extension is present, with an identical pure-NumPy fallback.
+`compute_risk_analytics(equity, benchmark=None, dates=None, days_per_year=None)` produces the institutional due-diligence block from a daily equity curve: Sortino, Calmar, Ulcer index, tail ratio, CVaR, minimum track record length (MinTRL), up/down capture, and crisis behavior. Rust-accelerated when the optional extension is present, with an identical pure-NumPy fallback.
+
+Figures are annualised on 252 sessions for undated and weekday-only curves and on 365 days when *dates* cover every calendar day, as for crypto. Pass `days_per_year` for any other calendar; weekend dates with gaps raise until you do.
 
 ## The certification grade
 
@@ -33,7 +35,7 @@ from cpz_quant.certification import certify, CertMetrics, CertRigor
 
 result = certify(
     backtest_verified=True,
-    metrics=CertMetrics(sharpe_ratio=1.4, max_drawdown=-0.18, total_trades=420),
+    metrics=CertMetrics(sharpe_ratio=1.4, max_drawdown=-18.0, total_trades=420),
     rigor=CertRigor(deflated_sharpe=0.9, num_trials=25, oos_sharpe=1.1),
 )
 print(result.grade, result.composite, [g for g in result.gates if not g.passed])

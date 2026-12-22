@@ -63,3 +63,11 @@ def test_refuse_ambiguous_misaligned_or_reversed_dates():
         compute_risk_analytics(equity, days_per_year=0)
     with pytest.raises(ValueError, match="days_per_year"):
         compute_risk_analytics(equity[1:], dates=[dates[0]] + dates[2:])
+
+
+def test_only_canonical_dates_are_accepted():
+    # Newer Python versions parse "20250101", whose first seven characters are
+    # not a month, so the monthly returns would be grouped wrongly.
+    equity, dates = _year()
+    with pytest.raises(ValueError, match="YYYY-MM-DD"):
+        compute_risk_analytics(equity, dates=[d.replace("-", "") for d in dates])
