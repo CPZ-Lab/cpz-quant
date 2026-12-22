@@ -41,6 +41,14 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
   asset and reporting success. `rf` is per period of the returns, not yearly:
   for daily returns divide a yearly rate by 252. This is now documented. With
   `rf=0` it also raises when every allowed portfolio loses money on average.
+- `brinson_fachler` attributes weights that do not sum to one. The rest of the
+  book appears as an `"(unlisted)"` row earning zero, its size is in the new
+  `unlisted_weight` field, and `total_active_return` is always the portfolio's
+  return minus the benchmark's (a half-invested book read 0.0). A sector held
+  on one side only is all allocation, with no selection or interaction.
+- `risk_attribution`, `factor_risk_decomposition` and `factor_exposure` raise
+  and name a holding that has no risk data (no row, or missing values) instead
+  of leaving its risk out.
 
 ## [1.4.0] - 2026-12-19
 

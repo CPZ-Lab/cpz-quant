@@ -21,6 +21,8 @@ class BrinsonResult(BaseModel):
     selection_effect: float = 0.0
     interaction_effect: float = 0.0
     per_sector: Dict[str, Dict[str, float]] = Field(default_factory=dict)
+    #: One minus the sum of the weights passed, per side (0.5 for a half-invested book).
+    unlisted_weight: Dict[str, float] = Field(default_factory=dict)
 
 
 class FactorAttrResult(BaseModel):
@@ -56,6 +58,10 @@ class AlphaBetaResult(BaseModel):
     r_squared: float = 0.0
 
 
+#: ``per_sector`` row for the weight missing from (or beyond) a sum of one.
+UNLISTED = "(unlisted)"
+
+
 def brinson_fachler(
     portfolio_weights: Dict[str, float],
     portfolio_returns: Dict[str, float],
@@ -81,6 +87,17 @@ def brinson_fachler(
     return is its weighted mean return, which is defined for a net-short
     sector too; a sector whose holdings net to zero weight but still
     contribute return has no defined sector return and raises.
+
+    A side with no weight in a sector has no return of its own there, so the
+    other side's return is used and the whole effect is allocation: a sector
+    the portfolio does not hold has no selection effect.
+
+    Weights that do not sum to one leave the rest of the book (uninvested
+    cash, or borrowing if negative) without a listed return. It adds nothing
+    to either total return, so it is attributed as its own ``"(unlisted)"``
+    row earning zero, and ``unlisted_weight`` reports its size. List cash as
+    a holding with its return when it earns interest. ``total_active_return``
+    is then always the portfolio's return minus the benchmark's.
     """
     for label, weights, rets in (
         ("portfolio", portfolio_weights, portfolio_returns),
@@ -95,6 +112,8 @@ def brinson_fachler(
             raise ValueError(f"{label} holdings without a return: {no_return}")
 
     all_sectors = set(sectors.values())
+    if UNLISTED in all_sectors:
+        raise ValueError(f"{UNLISTED!r} is reserved for weight without a listed holding")
 
     sector_pw: Dict[str, float] = {}
     sector_pr: Dict[str, float] = {}
@@ -120,8 +139,20 @@ def brinson_fachler(
                     "offsetting positions to separate sectors"
                 )
         # Weighted mean return; defined for net-short sectors as well (sign of w cancels).
-        sector_pr[sec] = p_contrib / pw if abs(pw) > EPSILON else 0.0
-        sector_br[sec] = b_contrib / bw if abs(bw) > EPSILON else 0.0
+        # A side without weight takes the other side's return (0/0 has no value).
+        p_ret = p_contrib / pw if abs(pw) > EPSILON else None
+        b_ret = b_contrib / bw if abs(bw) > EPSILON else None
+        sector_pr[sec] = p_ret if p_ret is not None else (b_ret or 0.0)
+        sector_br[sec] = b_ret if b_ret is not None else (p_ret or 0.0)
+
+    unlisted = {}
+    for label, by_sector in (("portfolio", sector_pw), ("benchmark", sector_bw)):
+        rest = 1.0 - sum(by_sector.values())
+        unlisted[label] = rest if abs(rest) > 1e-9 else 0.0
+    if any(unlisted.values()):
+        all_sectors.add(UNLISTED)
+        sector_pw[UNLISTED], sector_bw[UNLISTED] = unlisted["portfolio"], unlisted["benchmark"]
+        sector_pr[UNLISTED] = sector_br[UNLISTED] = 0.0
 
     total_br = sum(sector_bw[s] * sector_br[s] for s in all_sectors)
 
@@ -157,6 +188,7 @@ def brinson_fachler(
         selection_effect=round(total_select * 100, 4),
         interaction_effect=round(total_interact * 100, 4),
         per_sector=per_sector,
+        unlisted_weight={label: round(rest, 10) for label, rest in unlisted.items()},
     )
 
 
@@ -218,6 +250,38 @@ def factor_attribution(
     )
 
 
+def _covered_weights(
+    weights: Dict[str, float], asset_ids: Optional[List[str]], n_rows: int, matrix: str,
+) -> np.ndarray:
+    """Weights in *asset_ids* order; a holding without a row in *matrix* raises."""
+    ids = list(weights) if asset_ids is None else list(asset_ids)
+    if len(set(ids)) != len(ids):
+        raise ValueError("asset_ids must be unique")
+    missing = sorted(a for a, w in weights.items() if w != 0 and a not in ids)
+    if missing:
+        raise ValueError(f"holdings without risk data (not in asset_ids): {missing}")
+    if len(ids) != n_rows:
+        raise ValueError(f"{matrix} has {n_rows} rows for {len(ids)} assets: {ids}")
+    w = np.array([weights.get(a, 0.0) for a in ids], dtype=np.float64)
+    if not np.isfinite(w).all():
+        raise ValueError("weights must be finite")
+    return w
+
+
+def _require_finite(matrix: np.ndarray, label: str, ids: List[str]) -> None:
+    """Name the assets whose risk data is missing: a NaN would read as zero risk."""
+    ok = np.isfinite(matrix)
+    if ok.all():
+        return
+    if label == "cov" and not np.diag(ok).all():
+        by_row = np.diag(ok)  # the asset itself, not the ones it is paired with
+    else:
+        by_row = ok if ok.ndim == 1 else ok.all(axis=1)
+    raise ValueError(
+        f"{label} has missing or non-finite values for {[a for a, k in zip(ids, by_row) if not k]}"
+    )
+
+
 def risk_attribution(
     weights: Dict[str, float],
     cov: np.ndarray,
@@ -234,7 +298,9 @@ def risk_attribution(
 
     Args:
         weights: ``{asset_id: weight}``.
-        cov: ``(n, n)`` covariance matrix.
+        cov: ``(n, n)`` covariance matrix. Every asset with a nonzero weight
+            needs a row, and every value must be finite; otherwise
+            ``ValueError`` names the asset.
         factor_loadings: ``(n, k)`` factor loading matrix B.
         factor_cov: ``(k, k)`` factor covariance F.
         specific_var: ``(n,)`` specific variance diagonal.
@@ -244,14 +310,21 @@ def risk_attribution(
     if asset_ids is None:
         asset_ids = list(weights.keys())
 
-    w = np.array([weights.get(a, 0.0) for a in asset_ids], dtype=np.float64)
+    cov = np.asarray(cov, dtype=np.float64)
+    if cov.ndim != 2 or cov.shape[0] != cov.shape[1]:
+        raise ValueError(f"cov must be a square matrix, got shape {cov.shape}")
+    w = _covered_weights(weights, asset_ids, cov.shape[0], "cov")
+    _require_finite(cov, "cov", asset_ids)
     total_var = float(w @ cov @ w)
     total_risk = math.sqrt(total_var) if total_var > 0 else 0.0
 
     if factor_loadings is not None and factor_cov is not None and specific_var is not None:
-        B = np.asarray(factor_loadings)
-        F = np.asarray(factor_cov)
-        D = np.diag(np.asarray(specific_var))
+        B = np.asarray(factor_loadings, dtype=np.float64)
+        F = np.asarray(factor_cov, dtype=np.float64)
+        spec = np.asarray(specific_var, dtype=np.float64)
+        _require_finite(B, "factor_loadings", asset_ids)
+        _require_finite(spec, "specific_var", asset_ids)
+        D = np.diag(spec)
         factor_var = float(w @ B @ F @ B.T @ w)
         spec_var_val = float(w @ D @ w)
     else:

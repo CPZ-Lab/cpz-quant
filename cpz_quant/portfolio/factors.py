@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field
 
 from cpz_quant.frames import frame_friendly
 
+from .attribution import _covered_weights, _require_finite
+
 TRADING_DAYS: int = 252
 EPSILON: float = 1e-15
 
@@ -293,7 +295,13 @@ def factor_exposure(
 
     Returns:
         ``{factor_name: portfolio_exposure}``.
+
+    Raises:
+        ValueError: a holding with a nonzero weight has no loadings.
     """
+    missing = sorted(a for a, w in weights.items() if w != 0 and a not in factor_loadings)
+    if missing:
+        raise ValueError(f"holdings without factor loadings: {missing}")
     factors: Dict[str, float] = {}
     for asset, w in weights.items():
         for f, loading in factor_loadings.get(asset, {}).items():
@@ -324,16 +332,20 @@ def factor_risk_decomposition(
         factor_loadings: ``(n_assets, n_factors)`` loading matrix B.
         factor_cov: ``(n_factors, n_factors)`` factor covariance F.
         specific_var: ``(n_assets,)`` diagonal of specific variance D.
-        asset_ids: Asset ID ordering matching the matrices.
+        asset_ids: Asset ID ordering matching the matrices. Every asset with
+            a nonzero weight must be in it (``ValueError`` names the others).
         factor_names: Factor name ordering.
     """
     if asset_ids is None:
         asset_ids = list(weights.keys())
 
-    w = np.array([weights.get(a, 0.0) for a in asset_ids], dtype=np.float64)
     B = np.asarray(factor_loadings, dtype=np.float64)
     F = np.asarray(factor_cov, dtype=np.float64)
-    D = np.diag(np.asarray(specific_var, dtype=np.float64))
+    spec = np.asarray(specific_var, dtype=np.float64)
+    w = _covered_weights(weights, asset_ids, B.shape[0], "factor_loadings")
+    _require_finite(B, "factor_loadings", asset_ids)
+    _require_finite(spec, "specific_var", asset_ids)
+    D = np.diag(spec)
 
     factor_var = float(w @ B @ F @ B.T @ w)
     spec_var = float(w @ D @ w)
