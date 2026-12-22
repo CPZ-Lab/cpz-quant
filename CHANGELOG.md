@@ -49,6 +49,11 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
 - `risk_attribution`, `factor_risk_decomposition` and `factor_exposure` raise
   and name a holding that has no risk data (no row, or missing values) instead
   of leaving its risk out.
+- `certify` scores a missing probabilistic Sharpe, trial count, profit factor,
+  alpha, turnover or live Sharpe as its worst measured value and names it in
+  the dimension's detail. Leaving a weak number out no longer lifts the grade,
+  so strategies graded without these inputs grade lower. Grades with all of
+  them supplied are unchanged.
 
 ## [1.4.0] - 2026-12-19
 

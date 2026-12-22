@@ -41,6 +41,8 @@ result = certify(
 print(result.grade, result.composite, [g for g in result.gates if not g.passed])
 ```
 
+Pass every input you have. A missing one scores as its worst measured value and is named in that dimension's `detail`, so leaving a weak number out never helps. `analytics` is optional: without it the Risk score has no tail-risk adjustment.
+
 Strategies without a qualifying live record receive a **Provisional** grade; the live dimension activates once enough live trades and days accumulate.
 
 ## Regime-conditional performance

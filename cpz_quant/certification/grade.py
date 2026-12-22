@@ -1,14 +1,16 @@
 """CPZAI Certification Standard — deterministic grading engine (Python parity).
 
-A faithful port of the edge engine (``supabase/functions/_shared/certification.ts``,
-v1.1.0): six weighted dimensions, minimum gates, provisional-vs-full, grade
-bands, and the tail-risk-aware Risk score. Same thresholds → same grade, so the
-SDK, the backtest engine, and the edge all agree.
+Six weighted dimensions, minimum gates, provisional-vs-full, grade bands, and
+the tail-risk-aware Risk score, with the thresholds of version 1.1.0 of the
+standard for every measured input.
 
-Fail closed: absent inputs push scores down, never up (a missing beta or
-capacity scores the same as the worst measured value, never better); a
-strategy with no rigorous, verified backtest cannot be certified. Numeric
-inputs may be Python or NumPy numbers and flags Python or NumPy booleans.
+Fail closed: absent inputs push scores down, never up. A missing
+:class:`CertMetrics`, :class:`CertRigor` or live Sharpe input scores the same
+as its worst measured value, never better, and the dimension's detail names
+it. The optional ``analytics`` block only adjusts the Risk score when given;
+the detail says when it was not. A strategy with no rigorous, verified
+backtest cannot be certified. Numeric inputs may be Python or NumPy numbers
+and flags Python or NumPy booleans.
 
 Units: ``CertMetrics.max_drawdown`` is in percent (``-62.0`` for a 62%
 drawdown), while :class:`RiskAnalytics` reports fractions (``-0.62``).
@@ -185,13 +187,19 @@ def score_robustness(rigor: Optional[CertRigor]) -> tuple[float, str]:
     if dsr <= 0:
         return 0.0, f"Deflated Sharpe {dsr:.2f} <= 0: edge does not survive multiple-testing deflation."
     score = _band(dsr, [(0.95, 100), (0.90, 90), (0.75, 75), (0.50, 55), (0.25, 35)], 20)
+    detail = f"Deflated Sharpe {dsr:.2f}."
     psr = _finite(rigor.probabilistic_sharpe) if rigor else None
-    if psr is not None:
+    if psr is None:
+        score -= 35
+        detail += " Probabilistic Sharpe missing (scored as the lowest band)."
+    else:
         score -= 0 if psr >= 0.95 else 5 if psr >= 0.90 else 12 if psr >= 0.75 else 22 if psr >= 0.5 else 35
     trials = _finite(rigor.num_trials) if rigor else None
-    if trials is not None and trials <= 1:
+    if trials is None:
+        detail += " The trial count is missing (scored as a single trial)."
+    if trials is None or trials <= 1:
         score = min(score, 60)
-    return _clamp(score, 0, 100), f"Deflated Sharpe {dsr:.2f}."
+    return _clamp(score, 0, 100), detail
 
 
 def score_out_of_sample(rigor: Optional[CertRigor], in_sample_sharpe: Optional[float]) -> tuple[float, str]:
@@ -215,11 +223,10 @@ def score_risk(metrics: Optional[CertMetrics], analytics: Optional[RiskAnalytics
         return 0.0, "No max drawdown recorded. Cannot assess loss control."
     score = _band(100 - abs_dd, [(90, 100), (80, 80), (70, 60), (60, 40), (45, 20)], 5)
     pf = _finite(metrics.profit_factor) if metrics else None
-    if pf is not None:
-        if pf < 1:
-            score = min(score, 45)
-        elif pf >= 2:
-            score = min(100, score + 5)
+    if pf is None or pf < 1:
+        score = min(score, 45)
+    elif pf >= 2:
+        score = min(100, score + 5)
     extras: List[str] = []
     if analytics is not None:
         if analytics.sortino is not None:
@@ -235,10 +242,11 @@ def score_risk(metrics: Optional[CertMetrics], analytics: Optional[RiskAnalytics
             score -= 5
             extras.append(f"excess kurtosis {analytics.excess_kurtosis:.1f}")
     detail = f"Max drawdown {abs_dd:.1f}%"
-    if pf is not None:
-        detail += f", profit factor {pf:.2f}"
+    detail += f", profit factor {pf:.2f}" if pf is not None else ", profit factor missing (scored as below 1)"
     if extras:
         detail += ", " + ", ".join(extras)
+    if analytics is None:
+        detail += ", no analytics given (tail risk not scored)"
     return _clamp(score, 0, 100), detail + "."
 
 
@@ -252,12 +260,14 @@ def score_factor_independence(metrics: Optional[CertMetrics]) -> tuple[float, st
                       "(scored as the lowest band).")
     abs_beta = abs(beta)
     score = _band(1 - abs_beta, [(0.8, 100), (0.6, 80), (0.4, 60), (0.2, 40)], 20)
-    if alpha is not None:
-        if alpha > 0:
-            score = min(100, score + 5)
-        elif alpha < 0:
-            score = min(score, 50)
-    return _clamp(score, 0, 100), f"Beta {beta:.2f} to benchmark."
+    detail = f"Beta {beta:.2f} to benchmark."
+    if alpha is None:
+        detail += " Alpha missing (scored as negative)."
+    if alpha is None or alpha < 0:
+        score = min(score, 50)
+    elif alpha > 0:
+        score = min(100, score + 5)
+    return _clamp(score, 0, 100), detail
 
 
 def score_capacity_cost(rigor: Optional[CertRigor]) -> tuple[float, str]:
@@ -270,7 +280,10 @@ def score_capacity_cost(rigor: Optional[CertRigor]) -> tuple[float, str]:
         score = _band(cap, [(50_000_000, 100), (10_000_000, 85), (1_000_000, 65), (250_000, 45), (50_000, 25)], 10)
         detail = f"Estimated capacity ${round(cap):,}."
     turnover = _finite(rigor.turnover) if rigor else None
-    if turnover is not None:
+    if turnover is None:
+        score -= 15
+        detail += " Turnover missing (scored as the highest band)."
+    else:
         if turnover > 10:
             score -= 15
         elif turnover > 5:
@@ -285,7 +298,7 @@ def score_live_track_record(live: Optional[CertLive], backtest_sharpe: Optional[
     live_sharpe = _finite(live.sharpe_ratio)
     bt = _finite(backtest_sharpe)
     if live_sharpe is None:
-        return 20.0, "Live record present but Sharpe unavailable."
+        return 10.0, "Live record present but Sharpe unavailable (scored as the lowest band)."
     ratio = _clamp(live_sharpe / bt, 0, 1.5) if (bt is not None and bt > 0) else (1.0 if live_sharpe > 0 else 0.0)
     score = _band(ratio, [(0.8, 100), (0.6, 85), (0.4, 65), (0.2, 45), (0.001, 30)], 10)
     return score, f"Live Sharpe {live_sharpe:.2f} over {live.total_trades or '?'} trades."
