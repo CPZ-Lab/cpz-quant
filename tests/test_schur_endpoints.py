@@ -49,3 +49,31 @@ def test_intermediate_solution_respects_long_only_and_rejects_singular_blocks():
     assert result.weights == pytest.approx({"a": 1., "b": 0.}, abs=1e-9)
     with pytest.raises(ValueError, match="singular"):
         schur_complementary_allocation(dict(returns, c=returns["a"]), gamma=0.5)
+
+
+def _factor_basket(seed):
+    """Correlated assets with very different own risk, as in a stock basket."""
+    rng = np.random.default_rng(seed)
+    n = int(rng.integers(2, 16))
+    k = max(1, n // 4)
+    market = rng.normal(size=(500, k)) * 0.01 @ rng.normal(0.8, 0.6, size=(k, n))
+    data = market + rng.normal(size=(500, n)) * 0.006 * rng.uniform(0.4, 3, n)
+    return {str(i): data[:, i].tolist() for i in range(n)}
+
+
+@pytest.mark.parametrize("seed", [22, 28, 33, 84, 89])
+def test_volatility_falls_steadily_as_gamma_rises(seed):
+    # Sizing a group by dividing by its near-zero conditional budget gave one
+    # isolated gamma up to 3.3 times the minimum volatility (seed 28 at 0.7).
+    returns = _factor_basket(seed)
+    vols = [schur_complementary_allocation(returns, gamma=g).volatility
+            for g in np.linspace(0, 1, 21)]
+    assert all(b <= a * 1.001 for a, b in zip(vols, vols[1:]))
+    assert vols[-1] < vols[0] * 0.95
+
+
+def test_allocation_is_continuous_at_both_ends():
+    returns = _factor_basket(28)
+    for edge, inside in [(0.0, 1e-7), (1.0, 1 - 1e-7)]:
+        assert schur_complementary_allocation(returns, gamma=inside).weights == pytest.approx(
+            schur_complementary_allocation(returns, gamma=edge).weights, abs=2e-5)

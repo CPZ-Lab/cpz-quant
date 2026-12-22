@@ -922,11 +922,14 @@ def schur_complementary_allocation(
     """Long-only Schur allocation following Cotton (2024), arXiv:2411.05807.
 
     Propagate both the conditional covariance and the adjusted budget vector
-    at each split (equations 5.2 and 5.3). This variant estimates group risk
-    using inverse-variance weights at zero and the full precision matrix at
-    one, interpolating the off-diagonal entries for the group risk estimate.
+    at each split (equations 5.2 and 5.3), so that at ``gamma=1`` the holdings
+    are exactly ``inv(cov) @ 1``. The paper sizes each group by a separate
+    risk estimate, which can divide by a conditional budget near zero and give
+    extreme weights at isolated gammas. This variant instead scales each group
+    by its positive HRP group-risk ratio to the power ``1 - gamma``: HRP at
+    zero, no rescaling at one, and continuous in between.
     A signed intermediate portfolio is projected onto the long-only simplex
-    in covariance distance. Singular conditional solves raise.
+    in covariance distance. A singular covariance raises for 0 < gamma < 1.
 
     Args:
         returns: ``{asset_id: [daily_returns]}``.
@@ -959,34 +962,38 @@ def schur_complementary_allocation(
     Z = sp_linkage(squareform(dist, checks=False), method=linkage_method)
     order = _quasi_diag_order(Z, n)
 
-    def allocate(S, budget):
-        if len(budget) == 1:
-            return np.ones(1)
-        mid = len(budget) // 2
+    def group_risk(items):
+        inv = 1.0 / np.diag(cov)[items]
+        inv = inv / inv.sum()
+        return float(inv @ cov[np.ix_(items, items)] @ inv)
+
+    def allocate(S, budget, items):
+        """Unnormalised holdings of one group, for its conditional S and budget."""
+        if len(items) == 1:
+            return budget / S[0]
+        mid = len(items) // 2
+        left, right = slice(None, mid), slice(mid, None)
 
         def group(a, d):
-            A, B, D = S[a, a], S[a, d], S[d, d]
-            adjustment = g * np.linalg.solve(D, B.T).T
-            block = A - adjustment @ B.T
-            rhs = budget[a] - adjustment @ budget[d]
-            # For a singleton the mass is rhs / variance. For a larger block
-            # the proxy runs from inverse diagonal to full precision. At g=1
-            # this gives the exact block mass 1.T @ inv(block) @ rhs.
-            proxy = g * block + (1 - g) * np.diag(np.diag(block))
-            w = np.linalg.solve(proxy, np.ones(len(rhs)))
-            w /= w.sum()
-            mass = (w @ rhs) / (w @ block @ w)
-            return mass * allocate(block, rhs)
+            adjustment = g * np.linalg.solve(S[d, d], S[a, d].T).T
+            return allocate(S[a, a] - adjustment @ S[a, d].T,
+                            budget[a] - adjustment @ budget[d], items[a])
 
-        left, right = slice(None, mid), slice(mid, None)
-        split = np.concatenate((group(left, right), group(right, left)))
-        total = split.sum()
-        if not np.isfinite(total) or abs(total) <= np.finfo(float).eps * np.abs(split).sum():
-            raise ValueError("Schur group has no normalizable budget")
-        return split / total
+        # HRP holds 1 / group_risk of a group. The factor below restates its two
+        # halves to that size; it is positive, so it never cancels a budget.
+        hrp_scale = (1.0 / group_risk(items)) / (
+            1.0 / group_risk(items[left]) + 1.0 / group_risk(items[right]))
+        return hrp_scale ** (1.0 - g) * np.concatenate((group(left, right), group(right, left)))
 
+    split = allocate(cov[np.ix_(order, order)], np.ones(n), np.asarray(order))
+    total = float(split.sum())
+    if not np.isfinite(total) or total <= 1e-9 * float(np.abs(split).sum()):
+        raise ValueError(
+            f"schur_complementary_allocation: gamma={g} gives no portfolio that can be "
+            "normalised to full investment; use a lower gamma"
+        )
     target = np.empty(n)
-    target[order] = allocate(cov[np.ix_(order, order)], np.ones(n))
+    target[order] = split / total
     if np.any(target < 0):
         bounds = _bounds(n, constraints)
         result, w = _solve_weights(

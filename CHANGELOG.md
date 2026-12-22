@@ -16,8 +16,8 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
   the previous estimate call `almgren_chriss` directly with `alpha=0.6`.
 - `schur_complementary_allocation` propagates conditional group budgets.
   Gamma zero gives HRP and gamma one gives long-only minimum variance.
-  Intermediate portfolios can change. Invalid gamma or a singular covariance
-  at intermediate gamma raises.
+  Volatility falls continuously in between, so intermediate portfolios
+  change. Invalid gamma or a singular covariance at intermediate gamma raises.
 - `compute_risk_analytics` uses 365 days for consecutive daily dates
   including weekends. Undated and weekday-only curves keep 252 sessions.
   Set `days_per_year` for other calendars. Misaligned, duplicate or reversed

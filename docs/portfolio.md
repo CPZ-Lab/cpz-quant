@@ -14,7 +14,7 @@ All allocators live in `cpz_quant.portfolio`, take `{asset_id: [returns]}`, and 
 | `hierarchical_risk_parity` | HRP (Lopez de Prado 2016): clustering + inverse-variance recursive bisection, no matrix inversion |
 | `hierarchical_equal_risk_contribution` | HERC (Raffinot 2018): splits follow the dendrogram down to K clusters |
 | `nested_clustered_optimization` | NCO: intra-cluster then inter-cluster optimization (max-Sharpe raises when no tangency portfolio exists) |
-| `schur_complementary_allocation` | Schur-complement-based allocation |
+| `schur_complementary_allocation` | Schur-complement allocation (Cotton 2024): HRP at `gamma=0`, long-only minimum variance at `gamma=1` |
 | `black_litterman` | Equilibrium prior + investor views, posterior optimal weights |
 | `mean_cvar` | Minimise Conditional VaR on empirical scenarios (Rockafellar-Uryasev LP, HiGHS) |
 | `robust_mvo` | Robust mean-variance (scipy native) |
