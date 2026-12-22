@@ -36,6 +36,11 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
   another number of assets, for example with a small explicit
   `budget_penalty`, it raises instead of returning fewer or substituting the
   highest-return assets.
+- `mean_risk_optimize(objective="max_ratio")` raises when no allowed portfolio
+  has a mean return above `rf`, instead of putting everything in the riskiest
+  asset and reporting success. `rf` is per period of the returns, not yearly:
+  for daily returns divide a yearly rate by 252. This is now documented. With
+  `rf=0` it also raises when every allowed portfolio loses money on average.
 
 ## [1.4.0] - 2026-12-19
 

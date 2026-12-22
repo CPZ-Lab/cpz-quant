@@ -22,7 +22,7 @@ All allocators live in `cpz_quant.portfolio`, take `{asset_id: [returns]}`, and 
 | `min_tracking_error` | Track a benchmark with minimum tracking error |
 | `turnover_penalized` | Mean-variance with turnover penalty against current weights |
 | `alpha_risk_cost_optimize` | Grinold-Kahn alpha-risk-cost; costs priced per unit traded, Clarke-de Silva-Thorley transfer coefficient |
-| `mean_risk_optimize` | Generic mean-risk optimizer over any of the 17 risk measures (`max_return` needs `max_risk`) |
+| `mean_risk_optimize` | Generic mean-risk optimizer over any of the 17 risk measures (`max_return` needs `max_risk`; `rf` is per period, so a yearly rate over 252 for daily returns) |
 | `qubo_portfolio_selection` | Binary asset selection as a QUBO problem |
 | `quantum_inspired_hrp` | HRP with a seriation order (spectral heuristic, exact, or QUBO) |
 
