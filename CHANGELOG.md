@@ -30,6 +30,12 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
   whatever `risk_free_rate` is. The model's returns are already in excess of
   cash, and the rate was subtracted a second time. A nonzero rate now warns
   that it has no effect. Views must be excess returns.
+- `qubo_portfolio_selection` always returns `target_k` assets. The default
+  `budget_penalty` is now sized from the data (10 when that is enough), so a
+  high `risk_aversion` no longer drops assets. If a solver still returns
+  another number of assets, for example with a small explicit
+  `budget_penalty`, it raises instead of returning fewer or substituting the
+  highest-return assets.
 
 ## [1.4.0] - 2026-12-19
 

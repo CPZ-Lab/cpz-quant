@@ -1859,6 +1859,9 @@ def build_portfolio_qubo(
         cov: (N, N) covariance matrix.
         risk_aversion: Weight on risk term.
         budget_penalty: Penalty for deviating from target_k selected assets.
+            It must outweigh the objective, or the minimum of the QUBO holds a
+            different number of assets; a value above
+            ``risk_aversion * abs(cov).sum() + abs(mu).sum()`` always does.
         target_k: Target number of assets to select.
 
     Returns:
@@ -1887,7 +1890,7 @@ def qubo_portfolio_selection(
     *,
     target_k: int = 5,
     risk_aversion: float = 0.5,
-    budget_penalty: float = 10.0,
+    budget_penalty: Optional[float] = None,
     backend: str = "brute_force",
     solver: Optional[Any] = None,
 ) -> QUBOResult:
@@ -1903,9 +1906,14 @@ def qubo_portfolio_selection(
 
     Args:
         returns: ``{asset_id: [daily_returns]}``.
-        target_k: Number of assets to select.
+        target_k: Number of assets to select. With fewer assets than that in
+            the universe all of them are selected; ``info["requested_k"]``
+            keeps the number asked for.
         risk_aversion: Weight on risk vs return in objective.
-        budget_penalty: Penalty for violating cardinality constraint.
+        budget_penalty: Penalty for violating the cardinality constraint.
+            ``None`` uses 10, or more when *risk_aversion* or the covariance
+            is large enough to outweigh it, so the minimum of the QUBO always
+            holds *target_k* assets. ``info["budget_penalty"]`` reports it.
         backend: ``"brute_force"`` (exact, N<=20),
                  ``"simulated_annealing"`` (``pip install cpz-ai[quantum]``),
                  ``"braket"`` (``pip install cpz-ai[quantum-braket]``).
@@ -1913,10 +1921,29 @@ def qubo_portfolio_selection(
 
     Returns:
         QUBOResult with selected assets and equal weights among them.
+
+    Raises:
+        ValueError: for a *target_k* below 1 or a non-finite or negative
+            *risk_aversion* or *budget_penalty*.
+        RuntimeError: when the solver returns a different number of assets,
+            because an explicit *budget_penalty* is too small or a heuristic
+            solver missed the constraint. Nothing is substituted.
     """
+    if isinstance(target_k, bool) or not isinstance(target_k, (int, np.integer)) or target_k < 1:
+        raise ValueError(f"target_k must be a positive integer, got {target_k!r}")
+    if not np.isfinite(risk_aversion) or risk_aversion < 0:
+        raise ValueError(f"risk_aversion must be finite and >= 0, got {risk_aversion}")
+    if budget_penalty is not None and (not np.isfinite(budget_penalty) or budget_penalty < 0):
+        raise ValueError(f"budget_penalty must be finite and >= 0, got {budget_penalty}")
     ids, mu, cov = _build_matrices(returns)
     n = len(ids)
-    target_k = min(target_k, n)
+    requested_k = int(target_k)
+    target_k = min(requested_k, n)
+    if budget_penalty is None:
+        # The objective of any two selections differs by at most this much, and
+        # a wrong count costs at least one penalty.
+        spread = float(risk_aversion * np.abs(cov).sum() + np.abs(mu).sum())
+        budget_penalty = max(10.0, 1.01 * spread)
 
     Q = build_portfolio_qubo(mu, cov, risk_aversion=risk_aversion,
                              budget_penalty=budget_penalty, target_k=target_k)
@@ -1936,15 +1963,16 @@ def qubo_portfolio_selection(
             f"Use: 'brute_force', 'simulated_annealing', or 'braket'."
         )
 
-    selected_mask = x.astype(bool)
-    selected = [ids[i] for i in range(n) if selected_mask[i]]
-
-    if not selected:
-        top_k = np.argsort(-mu)[:target_k]
-        selected = [ids[i] for i in top_k]
-        selected_mask = np.zeros(n, dtype=bool)
-        for i in top_k:
-            selected_mask[i] = True
+    x = np.asarray(x, dtype=float)
+    if x.shape != (n,) or not np.all((x == 0) | (x == 1)):
+        raise RuntimeError("qubo_portfolio_selection: the solver did not return one 0 or 1 per asset")
+    selected = [ids[i] for i in range(n) if x[i] == 1]
+    if len(selected) != target_k:
+        raise RuntimeError(
+            f"qubo_portfolio_selection: the solver selected {len(selected)} assets instead of "
+            f"{target_k} with budget_penalty={budget_penalty:g}. Raise budget_penalty (or leave "
+            "it out to size it from the data), or use an exact solver."
+        )
 
     w_equal = 1.0 / len(selected)
     weights = {aid: round(w_equal, 6) if aid in selected else 0.0 for aid in ids}
@@ -1963,6 +1991,7 @@ def qubo_portfolio_selection(
     r.volatility = round(vol * 100, 4)
     r.sharpe_ratio = round(ret / max(vol, EPSILON), 4)
     r.method = "qubo_portfolio_selection"
+    r.info["requested_k"] = requested_k
     r.info["target_k"] = target_k
     r.info["actual_k"] = len(selected)
     r.info["backend"] = backend if solver is None else "custom_solver"
