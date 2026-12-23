@@ -271,11 +271,18 @@ def mean_risk_optimize(
         min_weight/max_weight: per-asset bounds (long-only by default).
         budget: sum of weights (1.0 = fully invested).
         asset_ids: names for the columns of an array input.
+        rf: risk-free return per period of *asset_returns*, not per year: for
+            daily returns pass the yearly rate divided by 252. (The other
+            allocators take a yearly ``risk_free_rate``.) Used by
+            ``max_ratio`` and by the reported ``ratio``.
         max_risk: upper limit on the risk measure (per-period units). Required
             for ``max_return``; a hard constraint for every objective.
 
     Raises:
-        ValueError: on invalid input, or ``max_return`` without ``max_risk``.
+        ValueError: on invalid input, ``max_return`` without ``max_risk``, or
+            ``max_ratio`` when no allowed portfolio has a mean return above
+            *rf*: the ratio is then negative and is "maximised" by taking the
+            most risk.
         RuntimeError: when no restart converges to weights within the limits.
     """
     if objective not in _OBJECTIVES:
@@ -287,9 +294,25 @@ def mean_risk_optimize(
         )
     if max_risk is not None and (not np.isfinite(max_risk) or max_risk < 0):
         raise ValueError(f"max_risk must be finite and >= 0, got {max_risk}")
+    if not np.isfinite(rf):
+        raise ValueError(f"rf must be finite, got {rf}")
     R, ids = _scenario_matrix(asset_returns, asset_ids)
     T, N = R.shape
     mu = R.mean(axis=0)
+
+    def check_beats_rf(mean: float) -> None:
+        if objective == "max_ratio" and mean <= rf:
+            raise ValueError(
+                f"max_ratio: no allowed portfolio earns more than rf={rf:g} per period (the best "
+                f"found has a mean of {mean:.6g}), so there is no positive ratio to maximise. rf is per "
+                "period of asset_returns: for daily returns pass the yearly rate divided by 252."
+            )
+
+    if objective == "max_ratio":
+        highest = sp_opt.linprog(-mu, A_eq=np.ones((1, N)), b_eq=[budget],
+                                 bounds=[(min_weight, max_weight)] * N)
+        if highest.success:  # otherwise the limits are infeasible, reported below
+            check_beats_rf(float(-highest.fun))
 
     def port_risk(w: np.ndarray) -> float:
         return compute_risk(R @ w, risk_measure, beta=beta)
@@ -340,6 +363,7 @@ def mean_risk_optimize(
     w = np.where(np.abs(best.x) < 1e-8, 0.0, best.x)
     pr = port_risk(w)
     pm = float(mu @ w)
+    check_beats_rf(pm)  # max_risk can rule out every portfolio above rf
     return MeanRiskResult(
         weights={ids[i]: float(round(w[i], 8)) for i in range(N)},
         risk_measure=RiskMeasure(risk_measure).value,

@@ -336,3 +336,49 @@ def test_nco_max_sharpe_one_cluster_is_the_tangency_portfolio():
     expected /= expected.sum()
     r = nested_clustered_optimization(rets, objective="max_sharpe", n_clusters=1)
     np.testing.assert_allclose(_vector(r.weights, list(rets)), expected, atol=1e-6)
+
+
+def _hedged_pair(rho, n_days=252):
+    """Two series whose sample correlation is exactly *rho*."""
+    z = np.random.default_rng(3328).normal(size=(n_days, 2))
+    q, _ = np.linalg.qr(z - z.mean(axis=0))
+    return {"FUND": (0.2 * q[:, 0]).tolist(),
+            "INVERSE": (0.201 * (rho * q[:, 0] + np.sqrt(1 - rho ** 2) * q[:, 1])).tolist()}
+
+
+@pytest.mark.parametrize("rho", [-0.995, -0.9999, -0.999999])
+def test_risk_parity_solves_a_fund_with_its_inverse_fund_by_default(rho):
+    r = risk_parity(_hedged_pair(rho))
+    # Closed form at any correlation: w_1 = sigma_2 / (sigma_1 + sigma_2).
+    assert r.weights["FUND"] == pytest.approx(0.201 / 0.401, abs=1e-8)
+    assert r.info["risk_contributions"]["FUND"] == pytest.approx(0.5, abs=1e-6)
+
+
+def test_risk_parity_hedge_pair_inside_a_basket():
+    basket = _hedged_pair(-0.995)
+    basket["GOLD"] = np.random.default_rng(1).normal(0, 0.01, 252).tolist()
+    r = risk_parity(basket)
+    w = np.array([r.weights[k] for k in basket])
+    marginal = np.cov(np.array(list(basket.values()))) @ w
+    np.testing.assert_allclose(w * marginal / (w @ marginal), 1 / 3, atol=1e-8)
+
+
+def test_risk_parity_exact_inverse_has_no_risk_to_share():
+    fund = _hedged_pair(-0.995)["FUND"]
+    with pytest.raises(RuntimeError, match="exact inverse"):
+        risk_parity({"FUND": fund, "INVERSE": [-2 * v for v in fund]})
+
+
+def test_risk_parity_loose_tolerance_still_returns_weights():
+    """A loose tolerance is a valid request, not a riskless mix."""
+    rng = np.random.default_rng(4)
+    vols = np.array([0.005, 0.02, 0.06, 0.09])
+    data = (rng.standard_normal((400, 4)) + rng.standard_normal((400, 1))) * vols
+    rets = {a: data[:, i].tolist() for i, a in enumerate("ABCD")}
+    cov = np.cov(data, rowvar=False)
+    budget = {"A": 0.05, "B": 0.15, "C": 0.1, "D": 0.7}
+    for tolerance in (0.5, 0.2, 0.1, 0.03, 1e-2):
+        result = risk_parity(rets, budget=budget, tolerance=tolerance)
+        w = np.array([result.weights[a] for a in rets])
+        share = w * (cov @ w) / (w @ cov @ w)
+        np.testing.assert_allclose(share, [budget[a] for a in rets], atol=1e-5)

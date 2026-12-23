@@ -9,12 +9,12 @@ All allocators live in `cpz_quant.portfolio`, take `{asset_id: [returns]}`, and 
 | `mean_variance` | Minimum variance, optionally at an exact target return |
 | `min_variance` | Global minimum variance |
 | `max_sharpe` | Maximum Sharpe ratio |
-| `risk_parity` | Long-only equal risk contribution (risk budgeting), solved by coordinate descent |
+| `risk_parity` | Long-only equal risk contribution (risk budgeting), solved by Newton's method |
 | `equal_weight` | 1/N benchmark |
 | `hierarchical_risk_parity` | HRP (Lopez de Prado 2016): clustering + inverse-variance recursive bisection, no matrix inversion |
 | `hierarchical_equal_risk_contribution` | HERC (Raffinot 2018): splits follow the dendrogram down to K clusters |
 | `nested_clustered_optimization` | NCO: intra-cluster then inter-cluster optimization (max-Sharpe raises when no tangency portfolio exists) |
-| `schur_complementary_allocation` | Schur-complement-based allocation |
+| `schur_complementary_allocation` | Schur-complement allocation (Cotton 2024): HRP at `gamma=0`, long-only minimum variance at `gamma=1` |
 | `black_litterman` | Equilibrium prior + investor views, posterior optimal weights |
 | `mean_cvar` | Minimise Conditional VaR on empirical scenarios (Rockafellar-Uryasev LP, HiGHS) |
 | `robust_mvo` | Robust mean-variance (scipy native) |
@@ -22,7 +22,7 @@ All allocators live in `cpz_quant.portfolio`, take `{asset_id: [returns]}`, and 
 | `min_tracking_error` | Track a benchmark with minimum tracking error |
 | `turnover_penalized` | Mean-variance with turnover penalty against current weights |
 | `alpha_risk_cost_optimize` | Grinold-Kahn alpha-risk-cost; costs priced per unit traded, Clarke-de Silva-Thorley transfer coefficient |
-| `mean_risk_optimize` | Generic mean-risk optimizer over any of the 17 risk measures (`max_return` needs `max_risk`) |
+| `mean_risk_optimize` | Generic mean-risk optimizer over any of the 17 risk measures (`max_return` needs `max_risk`; `rf` is per period, so a yearly rate over 252 for daily returns) |
 | `qubo_portfolio_selection` | Binary asset selection as a QUBO problem |
 | `quantum_inspired_hrp` | HRP with a seriation order (spectral heuristic, exact, or QUBO) |
 
@@ -79,7 +79,7 @@ the rest on their common complete window.
 
 ## Views and priors
 
-- `black_litterman(returns, views, ...)` blends an equilibrium prior with investor views.
+- `black_litterman(market_caps, cov, views, view_confidence, ...)` blends an equilibrium prior with investor views. All its returns, the views included, are in excess of the risk-free rate.
 - `entropy_pooling(prior_probs, view_rows, ...)` implements fully flexible views over scenario probabilities; `posterior_moments` extracts the tilted mean and covariance.
 
 ## Scenario generation

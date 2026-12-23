@@ -1,9 +1,13 @@
 """Institutional risk analytics for the CPZAI Certification Standard.
 
-Bit-parity with the edge engine (`supabase/functions/_shared/risk-analytics.ts`)
+At 252 sessions a year, bit-parity with the edge engine
+(`supabase/functions/_shared/risk-analytics.ts`)
 and the Rust fast path (`rust/src/analytics.rs`): downside-aware ratios, tail
 risk, drawdown geometry, statistical significance (Lopez de Prado MinTRL), and
 benchmark-conditional behavior — computed deterministically from an equity curve.
+
+Other calendars (365 days, or the caller's ``days_per_year``) are converted in
+Python after either kernel has run, so that step has no edge or Rust twin.
 
 Uses the compiled Rust extension `cpz_risk_rs.certification_analytics` when
 available and falls back to a pure-NumPy implementation otherwise; both round
@@ -27,6 +31,7 @@ Definitions:
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import date
 from typing import Optional, Sequence
 
 import numpy as np
@@ -323,23 +328,85 @@ def _worst_best_month(equity: Sequence[float], dates: Sequence[str]) -> tuple[Op
     return round(min(monthlies), 4), round(max(monthlies), 4)
 
 
+def _annual_days(
+    equity: Sequence[float], dates: Optional[Sequence[str]], requested: Optional[int],
+) -> float:
+    if requested is not None and (
+        isinstance(requested, bool) or not isinstance(requested, (int, np.integer))
+        or not 1 <= requested <= 366
+    ):
+        raise ValueError("days_per_year must be an integer between 1 and 366")
+    if dates is None:
+        return TRADING_DAYS if requested is None else float(requested)
+    if len(dates) != len(equity):
+        raise ValueError("dates must align one-to-one with the equity curve")
+    try:
+        days = [date.fromisoformat(d) for d in dates]
+    except (ValueError, TypeError) as exc:
+        raise ValueError("dates must be YYYY-MM-DD strings") from exc
+    if any(d.isoformat() != text for d, text in zip(days, dates)):
+        raise ValueError("dates must be YYYY-MM-DD strings")
+    gaps = [(b - a).days for a, b in zip(days, days[1:])]
+    if any(n <= 0 for n in gaps):
+        raise ValueError("dates must be unique and increasing")
+    if requested is not None:
+        return float(requested)
+    if any(d.weekday() >= 5 for d in days):
+        if any(n != 1 for n in gaps):
+            raise ValueError("weekend observations and gaps require explicit days_per_year")
+        return 365.0
+    return TRADING_DAYS
+
+
+def _annualize_daily(raw: dict, equity: Sequence[float], days: float) -> dict:
+    """Convert both kernels' unrounded 252-session results to daily units.
+
+    Use the original growth multiple to avoid inverting a rounded or
+    underflowed rate. Daily statistics and the significance comparison
+    are unchanged because both track lengths use the same conversion.
+    """
+    if days == TRADING_DAYS:
+        return raw
+    out = raw.copy()
+    scale = np.sqrt(days / TRADING_DAYS)
+    for field in ("annualized_vol", "downside_deviation", "sharpe", "sortino"):
+        if raw[field] is not None:
+            out[field] = raw[field] * scale
+    out["track_years"] = raw["observations"] / days
+    if raw["min_trl_years"] is not None:
+        out["min_trl_years"] = raw["min_trl_years"] * TRADING_DAYS / days
+    curve = _until_wipeout(np.asarray(equity, dtype=float))
+    curve = curve[np.isfinite(curve)]
+    if curve[-1] > 0:
+        out["annualized_return"] = (curve[-1] / curve[0]) ** (days / raw["observations"]) - 1
+    if raw["calmar"] is not None:
+        out["calmar"] = out["annualized_return"] / abs(raw["max_drawdown"])
+    return out
+
+
 def compute_risk_analytics(
     equity: Sequence[float],
     benchmark: Optional[Sequence[float]] = None,
     dates: Optional[Sequence[str]] = None,
+    *,
+    days_per_year: Optional[int] = None,
 ) -> Optional[RiskAnalytics]:
     """Compute the certification analytics block from a daily equity curve.
 
     Args:
         equity: daily portfolio equity values (>= 30 points).
         benchmark: optional aligned benchmark equity series (same length).
-        dates: optional aligned ``YYYY-MM-DD`` strings (enables worst/best month).
+        dates: optional aligned, increasing ``YYYY-MM-DD`` dates for monthly returns.
+        days_per_year: Annualization basis. Undated and weekday-only daily series
+            use 252 sessions. Continuous dates including weekends use 365 days.
+            Specify the basis for other calendars, including weekends with gaps.
 
     Returns ``None`` when the series is too short to be meaningful, except
     for a wiped-out curve: then only the loss fields are filled
     (``annualized_return`` -1, ``max_drawdown``, ``ulcer_index``, time under
     water, ``track_years``) and the statistics are ``None``.
     """
+    days = _annual_days(equity, dates, days_per_year)
     raw: Optional[dict]
     if _RUST:
         raw = cpz_risk_rs.certification_analytics(
@@ -350,7 +417,7 @@ def compute_risk_analytics(
         raw = _compute_numpy(equity, benchmark)
     if raw is None:
         return None
-    rounded = _round(raw)
+    rounded = _round(_annualize_daily(raw, equity, days))
     wm, bm = _worst_best_month(equity, dates) if dates is not None else (None, None)
     rounded["worst_month"] = wm
     rounded["best_month"] = bm

@@ -134,10 +134,15 @@ def select_k_extremes(returns, *, k: int, measure: str = "sharpe", highest: bool
     Args:
         measure: ``"sharpe"`` (mean/std), ``"return"`` (mean), or
             ``"volatility"`` (std).
+        k: Nonnegative count. Zero selects no assets in either direction.
         highest: keep the top-k (True) or bottom-k (False).
     """
+    if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or k < 0:
+        raise ValueError("k must be a nonnegative integer")
+    if measure not in ("sharpe", "return", "volatility"):
+        raise ValueError(f"Unknown measure {measure!r}. Use sharpe|return|volatility.")
     ids, R = _matrix(returns, "select_k_extremes")
-    if not ids:
+    if not ids or k == 0:
         return {}
     mu = R.mean(axis=0)
     sd = R.std(axis=0, ddof=1) if R.shape[0] > 1 else np.ones(R.shape[1])
@@ -145,12 +150,10 @@ def select_k_extremes(returns, *, k: int, measure: str = "sharpe", highest: bool
         score = np.where(sd > 0, mu / sd, 0.0)
     elif measure == "return":
         score = mu
-    elif measure == "volatility":
-        score = sd
     else:
-        raise ValueError(f"Unknown measure {measure!r}. Use sharpe|return|volatility.")
+        score = sd
     order = np.argsort(score)
-    picked = order[-k:] if highest else order[:k]
+    picked = order[-int(k):] if highest else order[:int(k)]
     keep = [ids[i] for i in sorted(picked)]
     return _subset(returns, keep)
 

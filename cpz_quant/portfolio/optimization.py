@@ -7,6 +7,7 @@ Requires numpy (core dep) and scipy (core dep).
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -382,24 +383,25 @@ def risk_parity(
 ) -> OptResult:
     """Long-only risk parity: equal (or budgeted) risk contribution.
 
-    Solves ``x_i (Sigma x)_i = b_i`` for ``x > 0`` by cyclical coordinate
-    descent on the convex program ``min 0.5 x'Sigma x - sum b_i ln x_i``
-    (Spinu 2013; Griveau-Billion, Richard & Roncalli 2013), then normalises to
-    ``w = x / sum(x)``. The solution exists and is unique for any covariance
-    with positive variances, including negatively correlated pairs such as
-    stocks and Treasuries; for two assets it is the inverse-volatility split
-    ``w_1 = sigma_2 / (sigma_1 + sigma_2)``.
+    Solves ``x_i (Sigma x)_i = b_i`` for ``x > 0`` by Newton's method with a
+    backtracking line search on the convex program
+    ``min 0.5 x'Sigma x - sum b_i ln x_i`` (Spinu 2013), then normalises to
+    ``w = x / sum(x)``. The solution exists and is unique unless some
+    long-only mix has zero risk (a fund and its exact inverse), where risk
+    contributions are undefined. For two assets it is the inverse-volatility
+    split ``w_1 = sigma_2 / (sigma_1 + sigma_2)`` at any correlation; the
+    iteration count barely depends on how negative the correlation is.
 
     Args:
         returns: ``{asset_id: [daily_returns]}``.
         budget: ``{asset_id: risk_budget}`` with a positive entry for every
             asset (normalised to sum to one); ``None`` for equal budgets.
-        max_iter: Maximum coordinate-descent sweeps.
+        max_iter: Maximum Newton iterations.
         tolerance: Convergence tolerance on the relative change in ``x``.
 
     Raises:
         ValueError: for an invalid budget or a zero-variance asset.
-        RuntimeError: when the sweeps do not converge within *max_iter*.
+        RuntimeError: when the solver does not converge within *max_iter*.
     """
     ids, mu, cov = _build_matrices(returns)
     n = len(ids)
@@ -424,29 +426,61 @@ def risk_parity(
         zero = [aid for aid, v in zip(ids, var) if v <= 0]
         raise ValueError(f"risk_parity: {zero} have zero return variance")
 
-    x = target / np.sqrt(var)
-    converged = False
-    for sweep in range(max_iter):
-        previous = x.copy()
-        for i in range(n):
-            # (Sigma x)_i without the diagonal term, using the latest coordinates.
-            c_i = float(cov[i] @ x) - cov[i, i] * x[i]
-            x[i] = (-c_i + np.sqrt(c_i * c_i + 4.0 * cov[i, i] * target[i])) / (2.0 * cov[i, i])
-        if np.max(np.abs(x - previous)) <= tolerance * np.max(np.abs(x)):
-            converged = True
-            break
-    if not converged:
-        raise RuntimeError(f"risk_parity: did not converge in {max_iter} sweeps")
+    # Work on unit-variance assets: y_i = x_i * sigma_i and Sigma becomes corr.
+    sigma = np.sqrt(var)
+    corr = cov / np.outer(sigma, sigma)
 
+    def objective(v: np.ndarray) -> float:
+        return float(0.5 * v @ corr @ v - target @ np.log(v))
+
+    y = np.sqrt(target)
+    # The last step squares the error, so stopping at 1e-4 or tighter always
+    # meets the contribution check below, however loose the caller's tolerance.
+    tolerance = min(tolerance, 1e-4)
+    converged = False
+    iterations = 0
+    while iterations < max_iter and not converged:
+        iterations += 1
+        # Newton step in relative terms, y -> y * (1 + d). The scaled Hessian
+        # is at least diag(target), so it stays well conditioned.
+        grad = y * (corr @ y) - target
+        hessian = corr * np.outer(y, y) + np.diag(target)
+        try:
+            d = np.linalg.solve(hessian, -grad)
+        except np.linalg.LinAlgError:
+            break  # y has run off along a riskless mix, see the error below
+        if np.max(np.abs(d)) <= tolerance:
+            converged = True
+        step = min(1.0, 0.95 / max(float(np.max(-d)), 1e-300))  # keeps y positive
+        slope = float(grad @ d)
+        start = objective(y)
+        if np.max(np.abs(d)) > 1e-4:  # closer in, the full step converges quadratically
+            while step > 1e-12 and objective(y * (1.0 + step * d)) > start + 1e-4 * step * slope:
+                step *= 0.5
+        y = y * (1.0 + step * d)
+    if not converged:
+        raise RuntimeError(
+            f"risk_parity: did not converge after {iterations} iterations (max_iter={max_iter}). "
+            "If some long-only mix of these assets has almost no risk (a fund and its exact "
+            "inverse), risk contributions are undefined for it"
+        )
+
+    x = y / sigma
     w = x / x.sum()
     contributions = w * (cov @ w)
+    if not np.allclose(contributions, target * contributions.sum(), rtol=0.0,
+                       atol=1e-6 * max(float(contributions.sum()), 0.0)):
+        raise RuntimeError(
+            "risk_parity: these assets have a long-only mix with almost no risk (a fund and its "
+            "exact inverse), so risk contributions are undefined"
+        )
     r = _metrics(w, mu, cov, 0.0, ids)
     r.weights = {aid: float(weight) for aid, weight in zip(ids, w)}
     r.method = "risk_parity"
     r.info["risk_contributions"] = {
         aid: float(rc) for aid, rc in zip(ids, contributions / contributions.sum())
     }
-    r.info["iterations"] = sweep + 1
+    r.info["iterations"] = iterations
     return r
 
 
@@ -480,16 +514,31 @@ def black_litterman(
     Combines market equilibrium with active views to produce
     posterior expected returns, then optimises.
 
+    Every return here is in excess of cash: the equilibrium prior
+    ``risk_aversion * cov @ w_market`` is an excess return, so the views must
+    be excess returns as well, and the posterior, ``expected_return`` and
+    ``sharpe_ratio`` are too. The Sharpe is ``expected_return / volatility``.
+
     Args:
         market_caps: ``{asset_id: market_cap}``.
         cov: ``(n, n)`` covariance matrix (annualised).
-        views: ``{asset_id: expected_return_view}``.
+        views: ``{asset_id: view}``, annual expected return in excess of the
+            risk-free rate (subtract the rate from a total-return view).
         view_confidence: ``{asset_id: confidence_0_to_1}``.
         risk_aversion: Market risk aversion parameter (delta).
         tau: Uncertainty scaling of the prior (typically 0.01-0.05).
         asset_ids: Asset ordering matching *cov*.
-        risk_free_rate: Annual risk-free rate.
+        risk_free_rate: Has no effect, because the returns are already in
+            excess of cash. A nonzero rate warns.
     """
+    if not np.isfinite(risk_free_rate):
+        raise ValueError("risk_free_rate must be finite")
+    if risk_free_rate != 0:
+        warnings.warn(
+            "black_litterman: risk_free_rate has no effect; the model's returns, views and "
+            "Sharpe ratio are already in excess of the risk-free rate",
+            UserWarning, stacklevel=2,
+        )
     if asset_ids is None:
         asset_ids = list(market_caps.keys())
     n = len(asset_ids)
@@ -511,7 +560,7 @@ def black_litterman(
             tilts={},
             expected_return=round(ret * 100, 4),
             volatility=round(vol * 100, 4),
-            sharpe_ratio=round((ret - risk_free_rate) / max(vol, EPSILON), 4),
+            sharpe_ratio=round(ret / max(vol, EPSILON), 4),
         )
 
     P = np.zeros((k, n))
@@ -548,7 +597,7 @@ def black_litterman(
         tilts={asset_ids[j]: round(float(w_opt[j] - w_mkt[j]), 6) for j in range(n)},
         expected_return=round(ret * 100, 4),
         volatility=round(vol * 100, 4),
-        sharpe_ratio=round((ret - risk_free_rate) / max(vol, EPSILON), 4),
+        sharpe_ratio=round(ret / max(vol, EPSILON), 4),
     )
 
 
@@ -919,73 +968,92 @@ def schur_complementary_allocation(
     gamma: float = 0.5,
     linkage_method: str = "single",
 ) -> OptResult:
-    """Schur complementary allocation (Cotton 2022).
+    """Long-only Schur allocation following Cotton (2024), arXiv:2411.05807.
 
-    Interpolates between HRP (``gamma=0``) and full min-variance (``gamma=1``):
-    at each dendrogram bisection the cluster covariances are augmented with the
-    Schur complement of the cross-cluster block, so cross-cluster covariance is
-    respected during top-down risk splitting.
+    Propagate both the conditional covariance and the adjusted budget vector
+    at each split (equations 5.2 and 5.3), so that at ``gamma=1`` the holdings
+    are exactly ``inv(cov) @ 1``. The paper sizes each group by a separate
+    risk estimate, which can divide by a conditional budget near zero and give
+    extreme weights at isolated gammas. This variant instead scales each group
+    by its positive HRP group-risk ratio to the power ``1 - gamma``: HRP at
+    zero, no rescaling at one, and continuous in between.
+    A signed intermediate portfolio is projected onto the long-only simplex
+    in covariance distance. A singular covariance raises for 0 < gamma < 1.
 
     Args:
         returns: ``{asset_id: [daily_returns]}``.
-        gamma: 0 -> HRP, 1 -> fully Schur-augmented (toward min-variance).
+        gamma: Between 0 (HRP) and 1 (long-only minimum variance), inclusive.
+        linkage_method: Hierarchical clustering linkage used below gamma 1.
     """
     from scipy.cluster.hierarchy import linkage as sp_linkage
     from scipy.spatial.distance import squareform
 
+    g = float(gamma)
+    if not 0 <= g <= 1:
+        raise ValueError("gamma must be finite and between 0 and 1")
+    constraints = Constraints(long_only=True)
+    label = "schur_complementary_allocation"
+    if g == 0 or g == 1 or len(returns) == 1:
+        r = (min_variance(returns, constraints=constraints) if g == 1
+             else hierarchical_risk_parity(returns, linkage_method=linkage_method))
+        r.method = label
+        r.info["gamma"] = g
+        return r
+
     ids, mu, cov = _build_matrices(returns)
     n = len(ids)
-    if n == 1:
-        r = _metrics(np.array([1.0]), mu, cov, 0.0, ids)
-        r.method = "schur_complementary_allocation"
-        return r
-    g = float(np.clip(gamma, 0.0, 1.0))
-
-    std = np.sqrt(np.maximum(np.diag(cov), 0.0))
-    corr = np.clip(np.nan_to_num(cov / np.outer(std + EPSILON, std + EPSILON)), -1, 1)
-    dist = np.sqrt(np.maximum(0.5 * (1.0 - corr), 0.0))
+    if np.linalg.matrix_rank(cov) < n:
+        raise ValueError("Schur allocation requires nonsingular covariance for 0 < gamma < 1")
+    std = np.sqrt(np.diag(cov))
+    corr = np.clip(cov / np.outer(std, std), -1, 1)
+    dist = np.sqrt(0.5 * (1.0 - corr))
     np.fill_diagonal(dist, 0.0)
-    dist = (dist + dist.T) / 2.0
-    Z = sp_linkage(squareform(np.nan_to_num(dist, nan=1.0), checks=False), method=linkage_method)
+    Z = sp_linkage(squareform(dist, checks=False), method=linkage_method)
     order = _quasi_diag_order(Z, n)
 
-    def _schur_var(items_a, items_b):
-        """Inverse-variance risk of cluster a after Schur-augmenting with b."""
-        Caa = cov[np.ix_(items_a, items_a)]
-        if g > 0 and len(items_b) > 0:
-            Cab = cov[np.ix_(items_a, items_b)]
-            Cbb = cov[np.ix_(items_b, items_b)]
-            Cbb_inv = np.linalg.pinv(Cbb + np.eye(len(items_b)) * EPSILON)
-            Caa = Caa - g * (Cab @ Cbb_inv @ Cab.T)
-        Caa = Caa + np.eye(len(items_a)) * EPSILON
-        inv = 1.0 / np.maximum(np.diag(Caa), EPSILON)
-        wv = inv / inv.sum()
-        return float(abs(wv @ Caa @ wv))
+    def group_risk(items):
+        inv = 1.0 / np.diag(cov)[items]
+        inv = inv / inv.sum()
+        return float(inv @ cov[np.ix_(items, items)] @ inv)
 
-    w = np.ones(n)
-    clusters = [order]
-    while clusters:
-        nxt = []
-        for cl in clusters:
-            if len(cl) <= 1:
-                continue
-            half = len(cl) // 2
-            left, right = cl[:half], cl[half:]
-            # Inverse-variance split, as in this module's HRP, so gamma=0 == HRP.
-            alpha = _inverse_variance_split(_schur_var(left, right), _schur_var(right, left))
-            for i in left:
-                w[i] *= alpha
-            for i in right:
-                w[i] *= (1.0 - alpha)
-            if len(left) > 1:
-                nxt.append(left)
-            if len(right) > 1:
-                nxt.append(right)
-        clusters = nxt
+    def allocate(S, budget, items):
+        """Unnormalised holdings of one group, for its conditional S and budget."""
+        if len(items) == 1:
+            return budget / S[0]
+        mid = len(items) // 2
+        left, right = slice(None, mid), slice(mid, None)
 
-    w = w / max(w.sum(), EPSILON)
-    r = _metrics(w, mu, cov, 0.0, ids)
-    r.method = "schur_complementary_allocation"
+        def group(a, d):
+            adjustment = g * np.linalg.solve(S[d, d], S[a, d].T).T
+            return allocate(S[a, a] - adjustment @ S[a, d].T,
+                            budget[a] - adjustment @ budget[d], items[a])
+
+        # HRP holds 1 / group_risk of a group. The factor below restates its two
+        # halves to that size; it is positive, so it never cancels a budget.
+        hrp_scale = (1.0 / group_risk(items)) / (
+            1.0 / group_risk(items[left]) + 1.0 / group_risk(items[right]))
+        return hrp_scale ** (1.0 - g) * np.concatenate((group(left, right), group(right, left)))
+
+    split = allocate(cov[np.ix_(order, order)], np.ones(n), np.asarray(order))
+    total = float(split.sum())
+    if not np.isfinite(total) or total <= 1e-9 * float(np.abs(split).sum()):
+        raise ValueError(
+            f"schur_complementary_allocation: gamma={g} gives no portfolio that can be "
+            "normalised to full investment; use a lower gamma"
+        )
+    target = np.empty(n)
+    target[order] = split / total
+    if np.any(target < 0):
+        bounds = _bounds(n, constraints)
+        result, w = _solve_weights(
+            lambda x: float((x - target) @ cov @ (x - target)),
+            bounds, constraints, np.ones(n) / n,
+            jac=lambda x: 2 * cov @ (x - target),
+        )
+        r = _core_result(result, w, bounds, constraints, label, mu, cov, 0.0, ids)
+    else:
+        r = _metrics(target, mu, cov, 0.0, ids)
+        r.method = label
     r.info["gamma"] = g
     return r
 
@@ -1794,6 +1862,9 @@ def build_portfolio_qubo(
         cov: (N, N) covariance matrix.
         risk_aversion: Weight on risk term.
         budget_penalty: Penalty for deviating from target_k selected assets.
+            It must outweigh the objective, or the minimum of the QUBO holds a
+            different number of assets; a value above
+            ``risk_aversion * abs(cov).sum() + abs(mu).sum()`` always does.
         target_k: Target number of assets to select.
 
     Returns:
@@ -1822,7 +1893,7 @@ def qubo_portfolio_selection(
     *,
     target_k: int = 5,
     risk_aversion: float = 0.5,
-    budget_penalty: float = 10.0,
+    budget_penalty: Optional[float] = None,
     backend: str = "brute_force",
     solver: Optional[Any] = None,
 ) -> QUBOResult:
@@ -1838,9 +1909,14 @@ def qubo_portfolio_selection(
 
     Args:
         returns: ``{asset_id: [daily_returns]}``.
-        target_k: Number of assets to select.
+        target_k: Number of assets to select. With fewer assets than that in
+            the universe all of them are selected; ``info["requested_k"]``
+            keeps the number asked for.
         risk_aversion: Weight on risk vs return in objective.
-        budget_penalty: Penalty for violating cardinality constraint.
+        budget_penalty: Penalty for violating the cardinality constraint.
+            ``None`` uses 10, or more when *risk_aversion* or the covariance
+            is large enough to outweigh it, so the minimum of the QUBO always
+            holds *target_k* assets. ``info["budget_penalty"]`` reports it.
         backend: ``"brute_force"`` (exact, N<=20),
                  ``"simulated_annealing"`` (``pip install cpz-ai[quantum]``),
                  ``"braket"`` (``pip install cpz-ai[quantum-braket]``).
@@ -1848,10 +1924,29 @@ def qubo_portfolio_selection(
 
     Returns:
         QUBOResult with selected assets and equal weights among them.
+
+    Raises:
+        ValueError: for a *target_k* below 1 or a non-finite or negative
+            *risk_aversion* or *budget_penalty*.
+        RuntimeError: when the solver returns a different number of assets,
+            because an explicit *budget_penalty* is too small or a heuristic
+            solver missed the constraint. Nothing is substituted.
     """
+    if isinstance(target_k, bool) or not isinstance(target_k, (int, np.integer)) or target_k < 1:
+        raise ValueError(f"target_k must be a positive integer, got {target_k!r}")
+    if not np.isfinite(risk_aversion) or risk_aversion < 0:
+        raise ValueError(f"risk_aversion must be finite and >= 0, got {risk_aversion}")
+    if budget_penalty is not None and (not np.isfinite(budget_penalty) or budget_penalty < 0):
+        raise ValueError(f"budget_penalty must be finite and >= 0, got {budget_penalty}")
     ids, mu, cov = _build_matrices(returns)
     n = len(ids)
-    target_k = min(target_k, n)
+    requested_k = int(target_k)
+    target_k = min(requested_k, n)
+    if budget_penalty is None:
+        # The objective of any two selections differs by at most this much, and
+        # a wrong count costs at least one penalty.
+        spread = float(risk_aversion * np.abs(cov).sum() + np.abs(mu).sum())
+        budget_penalty = max(10.0, 1.01 * spread)
 
     Q = build_portfolio_qubo(mu, cov, risk_aversion=risk_aversion,
                              budget_penalty=budget_penalty, target_k=target_k)
@@ -1871,15 +1966,16 @@ def qubo_portfolio_selection(
             f"Use: 'brute_force', 'simulated_annealing', or 'braket'."
         )
 
-    selected_mask = x.astype(bool)
-    selected = [ids[i] for i in range(n) if selected_mask[i]]
-
-    if not selected:
-        top_k = np.argsort(-mu)[:target_k]
-        selected = [ids[i] for i in top_k]
-        selected_mask = np.zeros(n, dtype=bool)
-        for i in top_k:
-            selected_mask[i] = True
+    x = np.asarray(x, dtype=float)
+    if x.shape != (n,) or not np.all((x == 0) | (x == 1)):
+        raise RuntimeError("qubo_portfolio_selection: the solver did not return one 0 or 1 per asset")
+    selected = [ids[i] for i in range(n) if x[i] == 1]
+    if len(selected) != target_k:
+        raise RuntimeError(
+            f"qubo_portfolio_selection: the solver selected {len(selected)} assets instead of "
+            f"{target_k} with budget_penalty={budget_penalty:g}. Raise budget_penalty (or leave "
+            "it out to size it from the data), or use an exact solver."
+        )
 
     w_equal = 1.0 / len(selected)
     weights = {aid: round(w_equal, 6) if aid in selected else 0.0 for aid in ids}
@@ -1898,6 +1994,7 @@ def qubo_portfolio_selection(
     r.volatility = round(vol * 100, 4)
     r.sharpe_ratio = round(ret / max(vol, EPSILON), 4)
     r.method = "qubo_portfolio_selection"
+    r.info["requested_k"] = requested_k
     r.info["target_k"] = target_k
     r.info["actual_k"] = len(selected)
     r.info["backend"] = backend if solver is None else "custom_solver"
