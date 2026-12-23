@@ -4,6 +4,8 @@ All notable changes to cpz-quant are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-23
+
 ### Changed (may break callers)
 
 - `rolling_factor_exposure` aligns each series by its last observation. Betas
